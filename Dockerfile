@@ -1,7 +1,7 @@
 # Build a small runtime image for the MCP server / CLI.
 #   docker build -t sablegrit .
 #   docker run --rm -v sablegrit-data:/data -i sablegrit mcp --db /data/sablegrit.db
-FROM rust:1-slim-bookworm AS build
+FROM rust:1-slim-bullseye AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
