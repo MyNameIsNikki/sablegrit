@@ -26,12 +26,24 @@ curl -fsSL https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/instal
 ```
 
 Из исходников: `cargo build --release --features onnx` (Rust 1.82+), бинарь в
-`target/release/sablegrit.exe`. Docker: `docker build -t sablegrit .`.
+`target/release/sablegrit.exe`. Docker (или готовый образ из GHCR):
+
+```sh
+docker build -t sablegrit .
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.1.0 mcp
+```
 
 MCP-сервер подключается одной командой (Claude Code):
 
 ```sh
 claude mcp add sablegrit -- sablegrit mcp --db "$HOME/sablegrit.db"
+```
+
+Он же есть в [официальном реестре MCP](https://registry.modelcontextprotocol.io/v0/servers?search=sablegrit)
+как `io.github.MyNameIsNikki/sablegrit` — без своего бинаря, только Docker:
+
+```sh
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.1.0 mcp
 ```
 
 Подробности для Claude Desktop, VS Code и Cursor — в [docs/MCP.md](docs/MCP.md).
