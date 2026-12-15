@@ -1,0 +1,27 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.mynameisnikki/sablegrit",
+  "title": "Sablegrit",
+  "description": "Local-first OSINT workstation: own dump index, identity clusters, PDF/STIX dossiers, 14 tools.",
+  "repository": {
+    "url": "https://github.com/MyNameIsNikki/sablegrit",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/mynameisnikki/sablegrit:0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "runtimeHint": "docker",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}
