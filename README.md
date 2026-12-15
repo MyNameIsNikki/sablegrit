@@ -1,5 +1,10 @@
 # Sablegrit
 
+[![ci](https://github.com/MyNameIsNikki/sablegrit/actions/workflows/ci.yml/badge.svg)](https://github.com/MyNameIsNikki/sablegrit/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/MyNameIsNikki/sablegrit)](https://github.com/MyNameIsNikki/sablegrit/releases/latest)
+[![license](https://img.shields.io/badge/license-AGPL--3.0--only-33ff66)](LICENSE)
+[![rust](https://img.shields.io/badge/rust-1.82%2B-orange)](https://www.rust-lang.org)
+
 ``sablegrit // local-first person-graph engine``
 
 Локальный OSINT-движок: индексируешь собственные слитые дампы, ищешь по ним

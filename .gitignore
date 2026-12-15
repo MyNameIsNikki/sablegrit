@@ -10,3 +10,5 @@ testdata/
 models/
 uploads/
 Dockerfile.lock
+sablegrit-windows-*.exe
+sablegrit-linux-*
