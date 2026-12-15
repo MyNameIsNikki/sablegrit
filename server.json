@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.mynameisnikki/sablegrit",
+  "name": "io.github.MyNameIsNikki/sablegrit",
   "title": "Sablegrit",
   "description": "Local-first OSINT workstation: own dump index, identity clusters, PDF/STIX dossiers, 14 tools.",
   "repository": {

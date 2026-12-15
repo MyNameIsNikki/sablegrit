@@ -9,7 +9,7 @@ COPY assets ./assets
 RUN cargo build --release --locked
 
 FROM debian:bookworm-slim
-LABEL io.modelcontextprotocol.server.name="io.github.mynameisnikki/sablegrit"
+LABEL io.modelcontextprotocol.server.name="io.github.MyNameIsNikki/sablegrit"
 LABEL org.opencontainers.image.source="https://github.com/MyNameIsNikki/sablegrit"
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 RUN apt-get update \
