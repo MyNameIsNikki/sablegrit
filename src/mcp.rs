@@ -1,0 +1,753 @@
+//! Model Context Protocol server: lets an MCP client (Claude Desktop, Gemini,
+//! any agent runtime) call the local Sablegrit index as tools.
+//!
+//! Two transports share one dispatcher:
+//!   * stdio  — `sablegrit mcp` (the classic local MCP server)
+//!   * HTTP   — `POST /mcp` on the dashboard (JSON-RPC, no sessions)
+//!
+//! Everything is read-only over the local database. Network tools (`wmn`,
+//! `telegram`, `crawl`, `plugin`) perform the same passive checks as the CLI
+//! and never log in, bypass a CAPTCHA, or download executables.
+
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use crate::store::Store;
+use crate::{
+    crawl, meta, misp, plugins, report, resolve, telegram, verify, watch, wmn,
+};
+
+pub const PROTOCOL_VERSION: &str = "2025-06-18";
+pub const SERVER_NAME: &str = "sablegrit";
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const INSTRUCTIONS: &str = "Local-first OSINT workstation. The index holds \
+leaked dumps you ingested, plus profiles you saved from WhatsMyName. Start with \
+sablegrit_stats, then sablegrit_search / sablegrit_lookup by selector \
+(email:, phone:, username:, hash:). sablegrit_resolve builds identity clusters \
+and a graph; sablegrit_verify returns corroboration and contradictions; \
+sablegrit_dossier renders Markdown/STIX/MISP/HTML. Network tools are passive \
+and read-only: no login, no CAPTCHA bypass, no file execution. Record a legal \
+basis with `sablegrit subject set` before working on a real person. Dossiers, \
+graphs, verify and STIX are also exposed as `sablegrit://dossier/{selector}` \
+style resources (see resources/templates/list). Prompts hold short review playbooks; resources/subscribe reports index changes on the stdio transport.";
+
+/// Subscribed resource URIs (one stdio session per process, so a global is enough).
+fn subscriptions() -> &'static Mutex<Vec<String>> {
+    static SUBS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    SUBS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn subscribe(uri: &str) {
+    if let Ok(mut subs) = subscriptions().lock() {
+        if !subs.iter().any(|u| u == uri) {
+            subs.push(uri.to_string());
+        }
+    }
+}
+
+fn unsubscribe(uri: &str) {
+    if let Ok(mut subs) = subscriptions().lock() {
+        subs.retain(|u| u != uri);
+    }
+}
+
+fn change_watch_uris() -> Vec<String> {
+    let mut uris = Vec::new();
+    if let Ok(subs) = subscriptions().lock() {
+        for uri in subs.iter() {
+            uris.push(uri.clone());
+        }
+    }
+    uris.sort();
+    uris.dedup();
+    uris
+}
+
+fn latest_mtime(db: &Path) -> Option<std::time::SystemTime> {
+    let mut paths = vec![db.to_path_buf()];
+    paths.push(PathBuf::from(format!("{}-wal", db.display())));
+    paths.push(PathBuf::from(format!("{}-shm", db.display())));
+    paths
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+        .max()
+}
+
+/// Watch the database files and emit `notifications/resources/updated` for
+/// every subscribed URI when another process changes the index.
+fn spawn_index_watcher(db: PathBuf, out: Arc<Mutex<std::io::Stdout>>) {
+    let mut last = latest_mtime(&db);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let current = latest_mtime(&db);
+        if current.is_none() || current == last {
+            continue;
+        }
+        last = current;
+        let uris = change_watch_uris();
+        if uris.is_empty() {
+            continue;
+        }
+        let mut handle = match out.lock() {
+            Ok(h) => h,
+            Err(_) => continue,
+        };
+        for uri in uris {
+            let note = json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/resources/updated",
+                "params": { "uri": uri }
+            });
+            if let Ok(line) = serde_json::to_string(&note) {
+                let _ = writeln!(handle, "{line}");
+            }
+        }
+        let _ = handle.flush();
+    });
+}
+
+fn text(s: impl Into<String>) -> Value {
+    json!({ "content": [ { "type": "text", "text": s.into() } ] })
+}
+
+fn json_text(v: &Value) -> Value {
+    text(serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()))
+}
+
+fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn arg_usize(args: &Value, key: &str) -> Option<usize> {
+    args.get(key)
+        .and_then(|v| v.as_u64().map(|n| n as usize).or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+}
+
+fn arg_bool(args: &Value, key: &str) -> bool {
+    args.get(key)
+        .map(|v| v.as_bool().unwrap_or_else(|| v.as_str() == Some("true") || v.as_u64() == Some(1)))
+        .unwrap_or(false)
+}
+
+fn split_list(args: &Value, key: &str) -> Vec<String> {
+    match args.get(key) {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .flat_map(|s| s.split(','))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(Value::String(s)) => s
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn tool(name: &str, description: &str, properties: Value, required: Value) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": { "type": "object", "properties": properties, "required": required }
+    })
+}
+
+fn selector_prop() -> Value {
+    json!({ "type": "string", "description": "email:value, phone:value, username:value or hash:value" })
+}
+
+pub fn tool_defs() -> Value {
+    json!([
+        tool(
+            "sablegrit_stats",
+            "Index health: record count, sources, whether FTS5 is enabled.",
+            json!({}),
+            json!([])
+        ),
+        tool(
+            "sablegrit_search",
+            "Full-text search across dumped records (falls back to LIKE when FTS5 is off).",
+            json!({
+                "query": { "type": "string" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+                "source": { "type": "string", "description": "Only rows from this ingested source label" }
+            }),
+            json!(["query"])
+        ),
+        tool(
+            "sablegrit_lookup",
+            "Exact selector lookup, e.g. email:sam@example.com or username:bobby.",
+            json!({ "selector": selector_prop() }),
+            json!(["selector"])
+        ),
+        tool(
+            "sablegrit_resolve",
+            "Identity resolution: clusters, graph nodes/edges, timeline, confidence.",
+            json!({
+                "selector": selector_prop(),
+                "hops": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 }
+            }),
+            json!(["selector"])
+        ),
+        tool(
+            "sablegrit_verify",
+            "Corroboration across sources, Admiralty confidence, contradictions.",
+            json!({ "selector": selector_prop() }),
+            json!(["selector"])
+        ),
+        tool(
+            "sablegrit_dossier",
+            "Render a dossier for a selector.",
+            json!({
+                "selector": selector_prop(),
+                "format": { "type": "string", "enum": ["markdown", "stix", "misp", "html"], "default": "markdown" }
+            }),
+            json!(["selector"])
+        ),
+        tool(
+            "sablegrit_wmn",
+            "WhatsMyName public-profile presence check (passive, one request per site).",
+            json!({
+                "username": { "type": "string" },
+                "site": { "type": "string", "description": "Comma list of site-name substrings, e.g. github,reddit" },
+                "cats": { "type": "string", "description": "Comma list of WhatsMyName categories" },
+                "limit": { "type": "integer", "description": "0 = all sites", "default": 0 },
+                "deep": { "type": "boolean", "description": "Second pass on uri_pretty; hits are weak signals" }
+            }),
+            json!(["username"])
+        ),
+        tool(
+            "sablegrit_telegram",
+            "Public t.me profile and recent posts for a username or t.me link.",
+            json!({
+                "target": { "type": "string" },
+                "posts": { "type": "integer", "minimum": 1, "maximum": 20, "default": 8 }
+            }),
+            json!(["target"])
+        ),
+        tool(
+            "sablegrit_meta",
+            "Metadata for a local photo/video: sha256, EXIF, GPS, ffprobe streams.",
+            json!({ "path": { "type": "string", "description": "Absolute path or path under the home folder" } }),
+            json!(["path"])
+        ),
+        tool(
+            "sablegrit_crawl",
+            "Safe passive crawl: same-origin BFS, robots.txt, deny-list, no downloads or execution.",
+            json!({
+                "url": { "type": "string" },
+                "depth": { "type": "integer", "minimum": 0, "maximum": 2, "default": 1 },
+                "max_pages": { "type": "integer", "minimum": 1, "maximum": 20, "default": 6 }
+            }),
+            json!(["url"])
+        ),
+        tool(
+            "sablegrit_wayback",
+            "Wayback Machine CDX snapshots for a URL (no live request to the target).",
+            json!({
+                "url": { "type": "string" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 40 }
+            }),
+            json!(["url"])
+        ),
+        tool(
+            "sablegrit_plugin",
+            "Read-only enrichment plugin: crtsh, dns, github, hibp or dorks.",
+            json!({
+                "name": { "type": "string", "enum": ["crtsh", "dns", "github", "hibp", "dorks"] },
+                "target": { "type": "string", "description": "Domain, username or selector depending on plugin" }
+            }),
+            json!(["name", "target"])
+        ),
+        tool(
+            "sablegrit_watch_list",
+            "Watchlist entries with last-checked record counts.",
+            json!({}),
+            json!([])
+        ),
+        tool(
+            "sablegrit_alerts",
+            "Unread watchlist alerts (or all with all=true).",
+            json!({ "all": { "type": "boolean", "default": false } }),
+            json!([])
+        )
+    ])
+}
+
+/// Execute one tool. `args` are the MCP call arguments.
+pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
+    match name {
+        "sablegrit_stats" => {
+            let mut sources = Vec::new();
+            for (source, records) in store.sources()? {
+                sources.push(json!({ "source": source, "records": records }));
+            }
+            Ok(json_text(&json!({
+                "records": store.total()?,
+                "fts5": store.has_fts(),
+                "sources": sources
+            })))
+        }
+        "sablegrit_search" => {
+            let query = arg_str(args, "query").unwrap_or_default();
+            let limit = arg_usize(args, "limit").unwrap_or(20).clamp(1, 100);
+            let source = arg_str(args, "source");
+            let records: Vec<_> = store
+                .search(query, limit)?
+                .into_iter()
+                .filter(|r| source.is_none_or(|s| r.source.as_deref() == Some(s)))
+                .collect();
+            let rows: Vec<Value> = records
+                .iter()
+                .map(|r| {
+                    json!({
+                        "source": r.source,
+                        "line_no": r.line_no,
+                        "summary": crate::models::summarize(r),
+                        "raw": r.raw.chars().take(240).collect::<String>(),
+                    })
+                })
+                .collect();
+            Ok(json_text(&json!({ "query": query, "hits": rows.len(), "records": rows })))
+        }
+        "sablegrit_lookup" => {
+            let selector = arg_str(args, "selector").unwrap_or_default();
+            let (kind, value) = crate::models::Kind::parse(selector);
+            let Some(column) = kind.column() else {
+                return Ok(json!({
+                    "content": [{ "type": "text", "text": "selector needs a prefix: email:, phone:, username:, hash:" }],
+                    "isError": true
+                }));
+            };
+            let rows = store.lookup(column, value)?;
+            let out: Vec<Value> = rows
+                .iter()
+                .map(|r| {
+                    json!({
+                        "source": r.source,
+                        "line_no": r.line_no,
+                        "summary": crate::models::summarize(r),
+                        "raw": r.raw.chars().take(240).collect::<String>(),
+                    })
+                })
+                .collect();
+            Ok(json_text(&json!({ "selector": selector, "matches": out.len(), "records": out })))
+        }
+        "sablegrit_resolve" => {
+            let selector = arg_str(args, "selector").unwrap_or_default();
+            let hops = arg_usize(args, "hops").unwrap_or(2).clamp(1, 3);
+            let res = resolve::resolve(store, selector, hops)?;
+            Ok(json_text(&resolve::as_json(&res)))
+        }
+        "sablegrit_verify" => {
+            let selector = arg_str(args, "selector").unwrap_or_default();
+            Ok(json_text(&verify::verify(store, selector)?))
+        }
+        "sablegrit_dossier" => {
+            let selector = arg_str(args, "selector").unwrap_or_default();
+            match arg_str(args, "format").unwrap_or("markdown") {
+                "stix" => Ok(json_text(&report::stix(store, selector)?)),
+                "misp" => Ok(json_text(&misp::event(store, selector)?)),
+                "html" => {
+                    let html = report::html(store, selector)?;
+                    Ok(text(html))
+                }
+                _ => Ok(text(report::dossier(store, selector)?)),
+            }
+        }
+        "sablegrit_wmn" => {
+            let username = arg_str(args, "username").unwrap_or_default();
+            let opts = wmn::ScanOpts {
+                limit: arg_usize(args, "limit").unwrap_or(0),
+                deep: arg_bool(args, "deep"),
+                sites: split_list(args, "site"),
+                cats: split_list(args, "cats"),
+                ..Default::default()
+            };
+            let v = wmn::scan_with(username, &opts)?;
+            let found: Vec<Value> = v["found"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|f| json!({ "site": f["name"], "category": f["category"], "url": f["url"] }))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let weak: Vec<Value> = v["weak"]
+                .as_array()
+                .map(|a| a.iter().take(40).map(|f| json!({ "site": f["name"], "url": f["url"], "signal": f["signal"] })).collect())
+                .unwrap_or_default();
+            Ok(json_text(&json!({
+                "username": v["username"],
+                "checked": v["checked"],
+                "found_count": v["found_count"],
+                "weak_count": v["weak_count"],
+                "not_found": v["not_found"],
+                "inconclusive": v["inconclusive"],
+                "errors": v["errors"],
+                "elapsed_ms": v["elapsed_ms"],
+                "site_filter": v["site_filter"],
+                "found": found,
+                "weak": weak,
+                "note": v["note"],
+            })))
+        }
+        "sablegrit_telegram" => {
+            let target = arg_str(args, "target").unwrap_or_default();
+            let posts = arg_usize(args, "posts").unwrap_or(8).clamp(1, 20);
+            Ok(json_text(&telegram::probe(target, posts)?))
+        }
+        "sablegrit_meta" => {
+            let path = arg_str(args, "path").unwrap_or_default();
+            let p = std::path::PathBuf::from(path);
+            let p = if p.exists() {
+                p
+            } else {
+                match std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+                    Some(home) => std::path::PathBuf::from(home).join(path),
+                    None => p,
+                }
+            };
+            Ok(json_text(&meta::extract(&p)?))
+        }
+        "sablegrit_crawl" => {
+            let url = arg_str(args, "url").unwrap_or_default();
+            let mut cfg = crawl::CrawlConfig::default();
+            cfg.max_depth = arg_usize(args, "depth").unwrap_or(1).min(2);
+            cfg.max_pages = arg_usize(args, "max_pages").unwrap_or(6).clamp(1, 20);
+            Ok(json_text(&crawl::crawl(url, &cfg)?))
+        }
+        "sablegrit_wayback" => {
+            let url = arg_str(args, "url").unwrap_or_default();
+            let limit = arg_usize(args, "limit").unwrap_or(40).clamp(1, 200);
+            Ok(json_text(&crawl::wayback(url, limit)?))
+        }
+        "sablegrit_plugin" => {
+            let plugin = arg_str(args, "name").unwrap_or_default();
+            let target = arg_str(args, "target").unwrap_or_default();
+            Ok(json_text(&plugins::run(plugin, target)?))
+        }
+        "sablegrit_watch_list" => Ok(json_text(&watch::list(store)?)),
+        "sablegrit_alerts" => Ok(json_text(&watch::alerts(store, arg_bool(args, "all"))?)),
+        other => Ok(json!({
+            "content": [{ "type": "text", "text": format!("unknown tool: {other}") }],
+            "isError": true
+        })),
+    }
+}
+
+fn resource_list() -> Value {
+    json!({
+        "resources": [
+            { "uri": "sablegrit://stats", "name": "Index statistics", "mimeType": "application/json" },
+            { "uri": "sablegrit://sources", "name": "Ingested databases", "mimeType": "application/json" },
+            { "uri": "sablegrit://watchlist", "name": "Watchlist", "mimeType": "application/json" },
+            { "uri": "sablegrit://alerts", "name": "Unread alerts", "mimeType": "application/json" }
+        ]
+    })
+}
+
+fn resource_templates() -> Value {
+    json!({
+        "resourceTemplates": [
+            {
+                "uriTemplate": "sablegrit://dossier/{selector}",
+                "name": "dossier",
+                "description": "Markdown dossier for email:/phone:/username:/hash: selector.",
+                "mimeType": "text/markdown"
+            },
+            {
+                "uriTemplate": "sablegrit://graph/{selector}",
+                "name": "graph",
+                "description": "Identity clusters, graph and timeline as JSON.",
+                "mimeType": "application/json"
+            },
+            {
+                "uriTemplate": "sablegrit://verify/{selector}",
+                "name": "verify",
+                "description": "Corroboration, confidence and contradictions as JSON.",
+                "mimeType": "application/json"
+            },
+            {
+                "uriTemplate": "sablegrit://stix/{selector}",
+                "name": "stix",
+                "description": "STIX 2.1 bundle for the selector.",
+                "mimeType": "application/json"
+            },
+            {
+                "uriTemplate": "sablegrit://misp/{selector}",
+                "name": "misp",
+                "description": "MISP 2.4 event for the selector.",
+                "mimeType": "application/json"
+            }
+        ]
+    })
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Read one `sablegrit://` resource. `None` means unknown URI.
+fn resource_read(store: &Store, uri: &str) -> Result<Option<(&'static str, String)>> {
+    let rest = match uri.strip_prefix("sablegrit://") {
+        Some(r) => r.trim_end_matches('/'),
+        None => return Ok(None),
+    };
+    let (kind, raw) = match rest.split_once('/') {
+        Some((k, v)) => (k, v),
+        None => (rest, ""),
+    };
+    let selector = percent_decode(raw);
+
+    let text = match kind {
+        "stats" => {
+            let sources: Vec<Value> = store
+                .sources()?
+                .into_iter()
+                .map(|(source, records)| json!({ "source": source, "records": records }))
+                .collect();
+            serde_json::to_string_pretty(&json!({
+                "records": store.total()?,
+                "fts5": store.has_fts(),
+                "sources": sources
+            }))?
+        }
+        "sources" => serde_json::to_string_pretty(&json!({ "sources": store.sources()? }))?,
+        "watchlist" => serde_json::to_string_pretty(&watch::list(store)?)?,
+        "alerts" => serde_json::to_string_pretty(&watch::alerts(store, false)?)?,
+        "dossier" if !selector.is_empty() => report::dossier(store, &selector)?,
+        "graph" if !selector.is_empty() => {
+            serde_json::to_string_pretty(&resolve::as_json(&resolve::resolve(store, &selector, 2)?))?
+        }
+        "verify" if !selector.is_empty() => {
+            serde_json::to_string_pretty(&verify::verify(store, &selector)?)?
+        }
+        "stix" if !selector.is_empty() => serde_json::to_string_pretty(&report::stix(store, &selector)?)?,
+        "misp" if !selector.is_empty() => serde_json::to_string_pretty(&misp::event(store, &selector)?)?,
+        _ => return Ok(None),
+    };
+
+    let mime = match kind {
+        "dossier" => "text/markdown",
+        _ => "application/json",
+    };
+    Ok(Some((mime, text)))
+}
+
+fn prompt_defs() -> Value {
+    json!({
+        "prompts": [
+            {
+                "name": "contradiction_review",
+                "description": "Explain every contradiction for a selector, source by source, with Admiralty grades.",
+                "arguments": [
+                    { "name": "selector", "description": "email:/phone:/username:/hash: selector", "required": true }
+                ]
+            },
+            {
+                "name": "dossier_sanity",
+                "description": "Audit a dossier for gaps, inflated confidence and missing passive checks.",
+                "arguments": [
+                    { "name": "selector", "description": "email:/phone:/username:/hash: selector", "required": true }
+                ]
+            },
+            {
+                "name": "identity_hypothesis",
+                "description": "Turn clusters into a falsifiable identity hypothesis with caveats.",
+                "arguments": [
+                    { "name": "selector", "description": "email:/phone:/username:/hash: selector", "required": true }
+                ]
+            }
+        ]
+    })
+}
+
+fn prompt_get(name: &str, args: &Value) -> Option<Value> {
+    let selector = args["selector"].as_str().unwrap_or("the current subject").trim();
+    let selector = if selector.is_empty() { "the current subject" } else { selector };
+
+    let (description, body) = match name {
+        "contradiction_review" => (
+            format!("Contradiction review for {selector}"),
+            format!(
+                "Review contradictions for {selector}.\n\
+                 1. Call sablegrit_verify with selector = {selector}.\n\
+                 2. If needed, read sablegrit://dossier/{selector} for the raw records.\n\
+                 3. For every conflicting name, phone or email, list which source claims what.\n\
+                 4. Grade each source on the Admiralty scale (A1..F6) and say whether the conflict is recency, OCR noise, or a real second person.\n\
+                 5. Do not pick a winner without evidence. State which extra source would settle it.\n\
+                 Never invent values that are not in the index. Answer in the user's language."
+            ),
+        ),
+        "dossier_sanity" => (
+            format!("Dossier audit for {selector}"),
+            format!(
+                "Audit the dossier for {selector}.\n\
+                 1. Call sablegrit_resolve (hops 2) and sablegrit_verify.\n\
+                 2. Check: how many independent sources support each identifier; which fields are single-source; whether the confidence score is justified; whether the timeline has gaps.\n\
+                 3. List concrete gaps, then the passive next steps (wmn sites, telegram, crawl, plugins) that would close them.\n\
+                 Be blunt about weak evidence. Answer in the user's language."
+            ),
+        ),
+        "identity_hypothesis" => (
+            format!("Identity hypothesis for {selector}"),
+            format!(
+                "Build a falsifiable identity hypothesis for {selector}.\n\
+                 1. Call sablegrit_resolve with hops 2 to get clusters and the graph.\n\
+                 2. For each cluster, name the identifiers that link it and the score.\n\
+                 3. Separate what is proven by two independent sources from what is inferred.\n\
+                 4. State what observation would falsify the merge (e.g. a different person owns one identifier).\n\
+                 Answer in the user's language."
+            ),
+        ),
+        _ => return None,
+    };
+
+    Some(json!({
+        "description": description,
+        "messages": [
+            { "role": "user", "content": { "type": "text", "text": body } }
+        ]
+    }))
+}
+
+fn error_response(id: &Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// Dispatch one JSON-RPC message. Notifications (no `id`) return `None`.
+pub fn handle(store: &mut Store, req: &Value) -> Option<Value> {
+    let id = req.get("id").cloned()?;
+    let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
+
+    let result: Value = match method {
+        "initialize" => json!({
+            "protocolVersion": req["params"]["protocolVersion"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .unwrap_or(PROTOCOL_VERSION),
+            "capabilities": {
+                "tools": { "listChanged": false },
+                "resources": { "listChanged": false }
+            },
+            "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION },
+            "instructions": INSTRUCTIONS
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": tool_defs() }),
+        "resources/list" => resource_list(),
+        "resources/templates/list" => resource_templates(),
+        "resources/read" => {
+            let uri = req["params"]["uri"].as_str().unwrap_or_default();
+            match resource_read(store, uri) {
+                Ok(Some((mime, text))) => json!({
+                    "contents": [ { "uri": uri, "mimeType": mime, "text": text } ]
+                }),
+                Ok(None) => {
+                    return Some(error_response(&id, -32602, &format!("unknown resource: {uri}")))
+                }
+                Err(e) => {
+                    return Some(error_response(&id, -32603, &format!("resource failed: {e:#}")))
+                }
+            }
+        }
+        "resources/subscribe" => {
+            let uri = req["params"]["uri"].as_str().unwrap_or_default();
+            subscribe(uri);
+            json!({})
+        }
+        "resources/unsubscribe" => {
+            let uri = req["params"]["uri"].as_str().unwrap_or_default();
+            unsubscribe(uri);
+            json!({})
+        }
+        "prompts/list" => prompt_defs(),
+        "prompts/get" => {
+            let name = req["params"]["name"].as_str().unwrap_or_default();
+            let args = req["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match prompt_get(name, &args) {
+                Some(v) => v,
+                None => {
+                    return Some(error_response(&id, -32602, &format!("unknown prompt: {name}")))
+                }
+            }
+        }
+        "tools/call" => {
+            let name = req["params"]["name"].as_str().unwrap_or_default();
+            let args = req["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match call(store, name, &args) {
+                Ok(v) => v,
+                Err(e) => json!({
+                    "content": [{ "type": "text", "text": format!("tool failed: {e:#}") }],
+                    "isError": true
+                }),
+            }
+        }
+        other => return Some(error_response(&id, -32601, &format!("method not found: {other}"))),
+    };
+
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+/// Serve MCP over stdio until the client closes the pipe.
+pub fn serve_stdio(store: &mut Store, db: &Path) -> Result<()> {
+    let stdin = std::io::stdin();
+    let out = Arc::new(Mutex::new(std::io::stdout()));
+    spawn_index_watcher(db.to_path_buf(), Arc::clone(&out));
+
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(e) => {
+                let err = error_response(&Value::Null, -32700, &format!("parse error: {e}"));
+                if let Ok(mut handle) = out.lock() {
+                    writeln!(handle, "{}", serde_json::to_string(&err)?)?;
+                    handle.flush()?;
+                }
+                continue;
+            }
+        };
+        if let Some(resp) = handle(store, &req) {
+            if let Ok(mut handle) = out.lock() {
+                writeln!(handle, "{}", serde_json::to_string(&resp)?)?;
+                handle.flush()?;
+            }
+        }
+    }
+    Ok(())
+}

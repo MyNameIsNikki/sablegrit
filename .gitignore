@@ -1,0 +1,12 @@
+target/
+*.db
+*.db-shm
+*.db-wal
+*.md
+!README.md
+!SECURITY.md
+!docs/**/*.md
+testdata/
+models/
+uploads/
+Dockerfile.lock

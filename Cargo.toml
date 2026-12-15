@@ -1,0 +1,40 @@
+[package]
+name = "sablegrit"
+version = "0.1.0"
+edition = "2021"
+description = "Sablegrit — local-first OSINT leak index and person-graph engine"
+
+[[bin]]
+name = "sablegrit"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+csv = "1"
+rusqlite = { version = "0.31", features = ["bundled"] }
+kamadak-exif = "0.5"
+sha2 = "0.10"
+hex = "0.4"
+url = "2"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "multipart", "socks"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "fs", "io-util"] }
+futures-util = "0.3"
+pdf-writer = "0.16.0"
+ttf-parser = "0.25.1"
+tract-onnx = { version = "0.21", optional = true }
+ratatui = "0.29"
+crossterm = "0.28"
+
+[features]
+# Neural face embeddings (SFace / ArcFace style ONNX, 112x112 input).
+# Off by default: keeps the standard build small and fast.
+onnx = ["dep:tract-onnx"]
+
+[profile.release]
+lto = true
+codegen-units = 1

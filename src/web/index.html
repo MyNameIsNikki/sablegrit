@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sablegrit — console</title>
+<style>
+:root{--bg:#070a07;--ph:#33ff66;--dim:#1d5c33;--mid:#2f8f52;--amber:#ffb000;--red:#ff3b3b;--panel:#0a110b;--ink:#d6ffe2}
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ph);font:13px/1.5 "JetBrains Mono",ui-monospace,Consolas,monospace;overflow:hidden}
+#scan{position:fixed;inset:0;pointer-events:none;z-index:9;background:repeating-linear-gradient(0deg,rgba(51,255,102,.035) 0 1px,transparent 1px 3px);mix-blend-mode:screen}
+header{display:flex;gap:16px;align-items:center;padding:9px 14px;border-bottom:1px solid var(--dim);background:linear-gradient(180deg,#0b140d,#070a07)}
+.logo{font-weight:700;letter-spacing:.35em;text-shadow:0 0 8px rgba(51,255,102,.55)}
+#stat{color:var(--dim);font-size:12px;white-space:nowrap}
+.cmd{margin-left:auto;display:flex;gap:6px;width:58%}
+input,select,button{font:inherit;background:#050805;color:var(--ink);border:1px solid var(--dim);padding:6px 9px;outline:none}
+input:focus{border-color:var(--ph);box-shadow:0 0 10px rgba(51,255,102,.2)}
+input{flex:1}
+button{cursor:pointer;color:var(--ph);letter-spacing:.08em}
+button:hover{background:#0d1a10;border-color:var(--ph)}
+main{display:grid;grid-template-columns:370px 1fr;grid-template-rows:1fr 120px;height:calc(100% - 43px)}
+aside{grid-row:1/3;border-right:1px solid var(--dim);overflow:auto;background:var(--panel);padding:12px}
+#stage{position:relative;overflow:hidden}
+#graph{width:100%;height:100%;display:block;cursor:crosshair}
+#logs{grid-column:2;border-top:1px solid var(--dim);background:#060906;overflow:auto;padding:6px 10px;font-size:12px;color:var(--mid)}
+#logs .w{color:var(--amber)}#logs .e{color:var(--red)}#logs .t{color:var(--dim)}
+section{margin-bottom:18px}
+h2{font-size:11px;letter-spacing:.25em;color:var(--dim);margin:0 0 8px;text-transform:uppercase;border-bottom:1px dashed #143d22;padding-bottom:4px}
+.card{border:1px solid #143d22;padding:8px;margin-bottom:7px;background:#08120a}
+.card b{color:var(--ink);font-weight:600}
+.row{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:#9dfcba}
+.dim{color:var(--dim)}.amber{color:var(--amber)}.red{color:var(--red)}
+.badge{font-size:10px;border:1px solid currentColor;padding:0 5px;border-radius:2px}
+.a1{color:var(--ph)}.b2{color:var(--amber)}.c3{color:#8aa39a}.f6{color:var(--red)}
+ul{margin:0;padding-left:16px}li{line-height:1.55;color:#9dfcba}
+#nodeinfo .k{color:var(--dim)}
+.tabs{display:flex;gap:4px;margin-bottom:10px}
+.tabs button{padding:3px 8px;font-size:11px}
+.tabs button.on{background:#0d1a10;border-color:var(--ph);color:var(--ink)}
+#panel-ingest input,#panel-ingest-path input{width:100%;margin-bottom:5px}
+#panel-ingest input[type=file]{padding:4px;color:var(--dim)}
+.dbrow{display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px dotted #123a1c;padding:5px 0;font-size:11px;line-height:1.4}
+.dbrow b{color:var(--ink);font-weight:600}
+#wmnout a{color:var(--ph);text-decoration:none;border-bottom:1px dotted var(--dim)}
+#wmnout a:hover{color:var(--ink);border-bottom-color:var(--ph)}
+.pill{font-size:10px;border:1px solid var(--dim);padding:0 4px;color:var(--dim)}
+.drop{position:fixed;inset:0;z-index:20;display:none;place-items:center;background:rgba(3,6,3,.85);border:2px dashed var(--ph);color:var(--ph);font-size:18px;letter-spacing:.2em}
+.drop.on{display:grid}
+</style>
+</head>
+<body>
+<div id="scan"></div>
+<header>
+  <span class="logo">SABLEGRIT</span>
+  <span id="stat">…</span>
+  <div class="cmd">
+    <input id="q" placeholder="email: / phone: / username: / hash: / free text" autofocus>
+    <button id="go">RESOLVE</button>
+    <button id="find">SEARCH</button>
+  </div>
+</header>
+<main>
+  <aside>
+    <div class="tabs">
+      <button data-tab="sig" class="on">SIGNALS</button>
+      <button data-tab="self">SELF</button>
+      <button data-tab="vec">VECTORS</button>
+      <button data-tab="watch">WATCH</button>
+      <button data-tab="meta">META</button>
+      <button data-tab="ing">INGEST</button>
+    </div>
+    <div id="panel-sig">
+      <section><h2>Clusters</h2><div id="clusters" class="dim">no selection</div></section>
+      <section><h2>Timeline</h2><div id="timeline" class="dim">—</div></section>
+      <section><h2>Export</h2><div id="basisout" class="dim" style="margin-bottom:6px">legal basis: —</div><button id="stixgo">STIX 2.1</button> <button id="mispgo">MISP</button> <span id="stixout" class="dim"></span><div style="margin-top:6px"><button id="pdfgo">PDF</button> <select id="pdftheme"><option value="dark">dark</option><option value="light">light</option></select> <span id="pdfout" class="dim"></span></div></section>
+    </div>
+    <div id="panel-self" style="display:none">
+      <section><h2>Self-audit</h2>
+        <div class="dim" style="margin-bottom:4px">свои идентификаторы — email:, phone:, username: или просто значения</div>
+        <textarea id="selfids" rows="4" style="width:100%;background:#0a120c;border:1px solid #1d5c33;color:#d6ffd9;font:inherit;padding:4px" placeholder="email:me@example.com, phone:+79995556677, username:me"></textarea>
+        <div style="margin-top:6px"><label class="dim"><input type="checkbox" id="selfonline" style="width:auto"> online</label> <button id="selfgo">AUDIT</button> <span id="selfout" class="dim"></span></div>
+      </section>
+      <section><h2>Exposure</h2><div id="selfres" class="dim">no audit run</div></section>
+    </div>
+    <div id="panel-vec" style="display:none">
+      <section><h2>Telegram</h2>
+        <input id="tgt" placeholder="@username or t.me/..." style="width:100%;margin-bottom:5px">
+        <button id="tggo">PROBE</button>
+        <div id="tgout" class="dim" style="margin-top:10px"></div>
+      </section>
+      <section><h2>WhatsMyName</h2>
+        <input id="wmnuser" placeholder="username" style="width:100%;margin-bottom:5px">
+        <input id="wmncats" placeholder="cats: social,forum (пусто = все)" style="width:100%;margin-bottom:5px">
+        <input id="wmnsite" placeholder="site filter: github,reddit (пусто = все)" style="width:100%;margin-bottom:5px">
+        <label class="dim" style="display:block;font-size:11px;margin-bottom:4px"><input type="checkbox" id="wmndeep"> deep pass (слабые сигналы)</label>
+        <label class="dim" style="display:block;font-size:11px;margin-bottom:5px"><input type="checkbox" id="wmnsave"> save to index</label>
+        <button id="wmngo">RUN WMN</button>
+        <div id="wmnout" class="dim" style="margin-top:10px"></div>
+        <div class="dim" style="font-size:10px;margin-top:4px">690 площадок · без логина · полный скан ~1 мин</div>
+      </section>
+      <section><h2>Plugin</h2>
+        <select id="plug" style="width:100%"></select>
+        <input id="pltarget" placeholder="domain / username / email / query" style="width:100%;margin:5px 0">
+        <button id="pluggo">RUN</button>
+        <div id="plugout" class="dim" style="margin-top:10px"></div>
+      </section>
+    </div>
+    <div id="panel-watch" style="display:none">
+      <section><h2>Watchlist</h2>
+        <div class="dim" style="margin-bottom:4px">изменения в локальном индексе · сеть не трогаем</div>
+        <input id="watchsel" placeholder="email: / username: / phone: / hash:" style="width:100%;margin-bottom:5px">
+        <button id="watchadd">ADD</button>
+        <button id="watchrun">RUN</button>
+        <button id="watchack">ACK</button>
+        <div id="watchout" class="dim" style="margin-top:10px"></div>
+      </section>
+    </div>
+    <div id="panel-meta" style="display:none">
+      <section><h2>File metadata</h2>
+        <div class="dim">drag a photo/video here or type a path</div>
+        <input id="metapath" placeholder="C:\path\to\photo.jpg" style="width:100%;margin:6px 0">
+        <input id="facemodel" placeholder="onnx model (optional, e.g. models\sface.onnx)" style="width:100%;margin:0 0 6px">
+        <button id="metago">EXTRACT</button>
+        <button id="hashgo">HASH</button>
+        <button id="facego">FACE</button>
+        <div id="metaout" class="dim" style="margin-top:10px"></div>
+        <div id="hashout" class="dim" style="margin-top:10px"></div>
+        <div id="faceout" class="dim" style="margin-top:10px"></div>
+      </section>
+    </div>
+    <div id="panel-ing" style="display:none">
+      <section><h2>Your databases</h2>
+        <div class="dim">csv / tsv / txt / sqlite · до 512 MiB · остаётся на этой машине</div>
+        <div id="panel-ingest">
+          <input id="ingfile" type="file" accept=".csv,.tsv,.txt,.db,.sqlite,.sqlite3">
+          <input id="ingsrc" placeholder="source label (по умолчанию — имя файла)">
+          <button id="inggo">UPLOAD &amp; INDEX</button>
+        </div>
+        <div class="dim" style="font-size:11px;margin-top:4px">перетащи файл в окно — тоже сработает</div>
+        <div id="ingout" class="dim" style="margin-top:10px"></div>
+        <h2 style="margin-top:16px">Indexed</h2>
+        <div id="dbs" class="dim"></div>
+        <h2 style="margin-top:16px">Server path (без копии)</h2>
+        <div id="panel-ingest-path">
+          <input id="ingpath" placeholder="E:\dumps\rkn.csv или папка">
+          <button id="ingpathgo">INGEST</button>
+        </div>
+      </section>
+    </div>
+    <section><h2>Node</h2><div id="nodeinfo" class="dim">click a node</div></section>
+  </aside>
+  <div id="stage"><canvas id="graph"></canvas></div>
+  <div id="logs"></div>
+</main>
+<div class="drop" id="drop">DROP FILE</div>
+<script>
+const $=id=>document.getElementById(id);
+const log=(msg,cls='')=>{const d=$('logs');const t=new Date().toISOString().slice(11,19);d.insertAdjacentHTML('beforeend',`<div><span class="t">${t}</span> <span class="${cls}">${esc(msg)}</span></div>`);d.scrollTop=d.scrollHeight;};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path,opt){const r=await fetch(path,opt);if(!r.ok){const t=await r.text();throw new Error(t||r.status);}return r.headers.get('content-type')?.includes('json')?r.json():r.text();}
+
+/* ---- graph ---- */
+const canvas=$('graph'),ctx=canvas.getContext('2d'),stage=$('stage');
+let W=0,H=0,dpr=window.devicePixelRatio||1;
+function resize(){const r=stage.getBoundingClientRect();W=r.width;H=r.height;canvas.width=W*dpr;canvas.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);}
+addEventListener('resize',resize);resize();
+const color={selector:'#ffffff',record:'#33ff66',email:'#63f0ff',phone:'#ffe066',username:'#b388ff',hash:'#ff7bd5',name:'#9dfcba',source:'#2f8f52'};
+let nodes=[],links=[],index=new Map(),drag=null,hover=null,mouse={x:0,y:0};
+canvas.addEventListener('mousemove',e=>{const r=canvas.getBoundingClientRect();mouse.x=e.clientX-r.left;mouse.y=e.clientY-r.top;if(drag){drag.x=mouse.x;drag.y=mouse.y;}hover=pick();});
+canvas.addEventListener('mousedown',()=>drag=pick());
+addEventListener('mouseup',()=>{if(drag)drag=null;});
+canvas.addEventListener('click',()=>{const n=pick();if(n)showNode(n);});
+function pick(){let best=null,bd=18*18;for(const n of nodes){const d=(n.x-mouse.x)**2+(n.y-mouse.y)**2;if(d<bd){bd=d;best=n;}}return best;}
+function showNode(n){const b=$('nodeinfo');b.classList.remove('dim');b.innerHTML=`<div class="card"><b>${esc(n.label)}</b><div class="k">${esc(n.kind)} · ${esc(n.id)}</div></div>`;}
+function setGraph(g){if(!W||!H)resize();nodes=(g.nodes||[]).map((n,i)=>{const a=i/(g.nodes.length||1)*Math.PI*2;const rad=Math.min(W,H)*.22;return {...n,r:n.kind==='selector'?10:n.kind==='record'?5:7,x:W/2+Math.cos(a)*rad,y:H/2+Math.sin(a)*rad,vx:0,vy:0};});index=new Map(nodes.map(n=>[n.id,n]));links=(g.edges||[]).filter(e=>index.has(e.from)&&index.has(e.to));log(`graph: ${nodes.length} nodes, ${links.length} edges`);}
+function tick(){const cx=W/2,cy=H/2;for(let i=0;i<nodes.length;i++){const a=nodes[i];for(let j=i+1;j<nodes.length;j++){const b=nodes[j];let dx=b.x-a.x,dy=b.y-a.y;let d2=dx*dx+dy*dy;if(d2<1)d2=1;if(d2>40000)continue;const f=(a.r*b.r*120)/d2,d=Math.sqrt(d2);dx/=d;dy/=d;a.vx-=dx*f;a.vy-=dy*f;b.vx+=dx*f;b.vy+=dy*f;}a.vx+=(cx-a.x)*.0026;a.vy+=(cy-a.y)*.0026;a.vx*=.82;a.vy*=.82;a.x+=a.vx;a.y+=a.vy;
+const m=a.r+6;a.x=Math.max(m,Math.min(W-m,a.x));a.y=Math.max(m,Math.min(H-m,a.y));}
+for(const l of links){const a=index.get(l.from),b=index.get(l.to);if(!a||!b)continue;let dx=b.x-a.x,dy=b.y-a.y,d=Math.sqrt(dx*dx+dy*dy)||1;const f=(d-(a.r+b.r)*7)*.0016;dx/=d;dy/=d;a.vx+=dx*f*20;a.vy+=dy*f*20;b.vx-=dx*f*20;b.vy-=dy*f*20;}}
+function draw(){ctx.clearRect(0,0,W,H);for(const l of links){const a=index.get(l.from),b=index.get(l.to);ctx.strokeStyle='rgba(51,255,102,.18)';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();}
+for(const n of nodes){const c=color[n.kind]||'#33ff66';ctx.beginPath();ctx.arc(n.x,n.y,n.r,0,7);ctx.fillStyle=n===hover?'#fff':c;ctx.globalAlpha=n.kind==='record'?.85:1;ctx.fill();ctx.globalAlpha=1;ctx.shadowBlur=n===hover?18:8;ctx.shadowColor=c;ctx.strokeStyle=c;ctx.stroke();ctx.shadowBlur=0;}}
+(function loop(){tick();draw();requestAnimationFrame(loop);})();
+
+/* ---- panels ---- */
+function renderClusters(cs){const el=$('clusters');el.classList.remove('dim');if(!cs.length){el.textContent='no clusters';return;}el.innerHTML=cs.map(c=>{const k=(c.confidence||'').toLowerCase();return `<div class="card"><div class="row"><b>${esc(c.key||'cluster')}</b><span class="badge ${k}">${esc(c.confidence)}</span></div><div class="row"><span class="dim">${c.records} records · ${(c.sources||[]).length} sources</span><span>${Math.round(c.score*100)}%</span></div><div class="dim">${esc((c.identifiers||[]).slice(0,6).join(' · '))}</div></div>`;}).join('');}
+function renderTimeline(ts){const el=$('timeline');el.classList.remove('dim');el.innerHTML='<ul>'+ts.slice(0,80).map(t=>`<li><span class="dim">${esc(t.source)}:${t.line}</span> ${esc(t.summary)}</li>`).join('')+'</ul>';}
+
+/* ---- actions ---- */
+async function resolveSel(q){if(!q)return;log('resolve '+q);const d=await api('/api/resolve?sel='+encodeURIComponent(q));setGraph(d.graph);renderClusters(d.clusters);renderTimeline(d.timeline);if(!d.records)log('no hits - index empty?','w');try{const c=await api('/api/consent?sel='+encodeURIComponent(q));const el=$('basisout');el.textContent='legal basis: '+c.label;el.style.color=c.recorded?'var(--ph)':'var(--amber)';if(!c.recorded)log('legal basis not recorded','w');}catch(e){}}
+async function search(q){if(!q)return;log('search '+q);const recs=await api('/api/search?q='+encodeURIComponent(q));log(`found ${recs.length}`);if(recs.length){const g={nodes:[{id:'sel:root',kind:'selector',label:q,weight:1}],edges:[]};recs.slice(0,120).forEach(r=>{const id='rec:'+(r.source||'?')+':'+r.line_no;g.nodes.push({id,kind:'record',label:(r.source||'?')+':'+r.line_no,weight:.4});g.edges.push({from:'sel:root',to:id,kind:'match',weight:1});});setGraph(g);renderClusters([]);renderTimeline(recs.map((r,i)=>({order:i+1,source:r.source,line:r.line_no,summary:[r.username&&'@'+r.username,r.email,r.phone].filter(Boolean).join(' · ')||r.raw.slice(0,80)})));}}
+$('go').onclick=()=>resolveSel($('q').value.trim()).catch(e=>log(String(e),'e'));
+$('find').onclick=()=>search($('q').value.trim()).catch(e=>log(String(e),'e'));
+$('q').addEventListener('keydown',e=>{if(e.key==='Enter')$('go').click();});
+
+$('metago').onclick=async()=>{try{const d=await api('/api/meta?path='+encodeURIComponent($('metapath').value.trim()));$('metaout').innerHTML='<pre style="white-space:pre-wrap">'+esc(JSON.stringify(d,null,2))+'</pre>';log('meta ok');}catch(e){log(String(e),'e');}};
+$('hashgo').onclick=async()=>{try{const d=await api('/api/engines?path='+encodeURIComponent($('metapath').value.trim()));$('hashout').innerHTML='<pre style="white-space:pre-wrap">'+esc(JSON.stringify(d,null,2))+'</pre>';log('dhash '+d.dhash+' · '+d.dimensions.join('x'));if(d.reverse&&d.reverse.yandex)log('reverse links ready');}catch(e){log(String(e),'e');}};
+$('facego').onclick=async()=>{try{const m=$('facemodel').value.trim();const d=await api('/api/face?path='+encodeURIComponent($('metapath').value.trim())+(m?'&model='+encodeURIComponent(m):''));const o={file:d.file,sha256:d.sha256?String(d.sha256).slice(0,16)+'…':undefined,width:d.width,height:d.height,descriptor:d.descriptor,dims:d.dims,note:d.note};if(d.model)o.model=d.model;if(d.variants)o.variants=d.variants;if(d.matches)o.matches=d.matches.slice(0,8);$('faceout').innerHTML='<pre style="white-space:pre-wrap">'+esc(JSON.stringify(o,null,2))+'</pre>';log('face: '+(d.dims||'?')+' dims'+(d.model?' · '+String(d.model).replace(/^.*[\\/]/,''):(d.variants?' · '+d.variants+' variants':''))+(d.matches?' · '+d.matches.length+' hits':''));}catch(e){log(String(e),'e');}};
+$('inggo').onclick=async()=>{const f=$('ingfile').files[0];if(!f)return log('choose a file first','w');await uploadFile(f);};
+$('ingfile').onchange=()=>{const f=$('ingfile').files[0];if(f)log('selected '+f.name+' · '+(f.size/1048576).toFixed(1)+' MB');};
+$('ingpathgo').onclick=async()=>{try{const d=await api('/api/ingest',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({path:$('ingpath').value.trim(),source:$('ingsrc').value.trim()||'manual'})});$('ingout').textContent=JSON.stringify(d,null,1);log(`ingested ${d.written}/${d.lines}`);refreshStats();loadDbs();}catch(e){log(String(e),'e');}};
+async function uploadFile(f){const src=$('ingsrc').value.trim()||f.name.replace(/\.[^.]+$/,'').toLowerCase().replace(/[^a-z0-9._-]+/g,'_')||'upload';$('ingout').textContent='uploading '+f.name+' · '+(f.size/1048576).toFixed(1)+' MB …';try{const r=await fetch('/api/upload?name='+encodeURIComponent(f.name)+'&source='+encodeURIComponent(src),{method:'POST',body:f});const t=await r.text();if(!r.ok)throw new Error(t||r.status);const d=JSON.parse(t);$('ingout').textContent=JSON.stringify(d,null,1);log('ingested '+d.written+'/'+d.lines+' → '+d.source);$('ingfile').value='';refreshStats();loadDbs();}catch(e){$('ingout').textContent='error: '+e;log(String(e),'e');}}
+async function loadDbs(){try{const list=await api('/api/uploads');const box=$('dbs');if(!list.length){box.innerHTML='<div class="dim">пока пусто — загрузи свой первый дамп</div>';return;}box.innerHTML='';for(const u of list){const row=document.createElement('div');row.className='dbrow';const meta=document.createElement('div');meta.innerHTML='<b>'+esc(u.source)+'</b> <span class="dim">'+esc(u.format||'?')+' · '+(u.live_records||0)+' записей · '+((u.size_bytes||0)/1048576).toFixed(1)+' MB · '+esc(String(u.created||'').slice(0,10))+'</span><div class="dim" style="font-size:10px">'+esc((u.sha256||'').slice(0,16))+'… · '+esc(u.file_name||'')+'</div>';const b=document.createElement('button');b.textContent='DROP';b.style.marginLeft='8px';b.onclick=async()=>{if(!confirm('удалить «'+u.source+'» из индекса? файл в uploads/ останется'))return;try{const d=await api('/api/source?name='+encodeURIComponent(u.source),{method:'DELETE'});log('dropped '+u.source+' · '+d.deleted_records+' записей');refreshStats();loadDbs();}catch(e){log(String(e),'e');}};row.appendChild(meta);row.appendChild(b);box.appendChild(row);}}catch(e){log(String(e),'e');}}
+loadDbs();
+
+$('tggo').onclick=async()=>{try{const t=$('tgt').value.trim();if(!t)return;log('tg '+t);const d=await api('/api/tg?t='+encodeURIComponent(t));const posts=(d.posts||[]).slice(0,8);$('tgout').innerHTML=`<div class="card"><div class="row"><b>${esc(d.title||d.username)}</b><span class="pill">${esc(d.kind)}</span></div><div class="dim">${esc(d.extra||d.description||'')}</div><div class="dim">${esc(d.url)}</div></div>`+posts.map(p=>`<div class="card"><div class="row"><span class="dim">${esc(p.date)}</span><span class="dim">${esc(p.views)} views</span></div><div>${esc(p.text.slice(0,240))}</div></div>`).join('');const nodes=[{id:'tg:root',kind:'username',label:'@'+(d.username||t),weight:1}],edges=[];posts.forEach((p,i)=>{const id='tg:'+(p.id||i);nodes.push({id,kind:'record',label:p.date||p.id,weight:.4});edges.push({from:'tg:root',to:id,kind:'posted',weight:1});});setGraph({nodes,edges});log(`tg: ${posts.length} posts`);}catch(e){log(String(e),'e');}};
+$('pluggo').onclick=async()=>{try{const name=$('plug').value,target=$('pltarget').value.trim();if(!target)return;log(`plugin ${name} ${target}`);const d=await api('/api/plugin?name='+encodeURIComponent(name)+'&target='+encodeURIComponent(target));$('plugout').innerHTML='<pre style="white-space:pre-wrap">'+esc(JSON.stringify(d,null,2))+'</pre>';log(d.ok?`plugin ${name} ok`:`plugin ${name} failed`,(d.ok?'':'w'));}catch(e){log(String(e),'e');}};
+$('wmngo').onclick=async()=>{try{const u=$('wmnuser').value.trim();if(!u)return log('wmn: username required','w');const cats=$('wmncats').value.trim();const site=$('wmnsite').value.trim();const deep=$('wmndeep').checked?1:0;const save=$('wmnsave').checked?1:0;const qs=new URLSearchParams({u,limit:'0',deep:String(deep),save:String(save)});if(cats)qs.set('cats',cats);if(site)qs.set('site',site);log('wmn '+u+(cats?' ['+cats+']':'')+(site?' site='+site:'')+(deep?' deep':''));$('wmnout').innerHTML='<div class="dim">сканирую… полный проход ~1 мин</div>';const d=await api('/api/wmn?'+qs.toString());const found=d.found||[],weak=d.weak||[];const link=x=>`<div><a href="${esc(x.url)}" target="_blank" rel="noreferrer">${esc(x.name)}</a> <span class="dim">${esc(x.category||'')}</span></div>`;$('wmnout').innerHTML=`<div class="card"><div class="row"><b>${esc(d.username)}</b><span class="pill">${d.found_count} found</span></div><div class="dim">checked ${d.checked} · inconclusive ${d.inconclusive} · errors ${d.errors} · ${(d.elapsed_ms/1000).toFixed(1)}s${d.saved?' · saved '+d.saved:''}</div></div>`+(found.length?'<div class="card"><div class="dim">confirmed presence</div>'+found.map(link).join('')+'</div>':'')+(weak.length?'<div class="card"><div class="dim">weak — verify by eye</div>'+weak.map(link).join('')+'</div>':'');log(`wmn ${d.found_count} found${d.weak_count?' · '+d.weak_count+' weak':''}${d.saved?' · '+d.saved+' saved':''}`);if(save&&d.saved)loadDbs();}catch(e){log(String(e),'e');$('wmnout').innerHTML='<div class="dim">'+esc(String(e))+'</div>';}};
+$('stixgo').onclick=async()=>{const sel=$('q').value.trim();if(!sel)return log('nothing selected','w');try{const d=await api('/api/stix?sel='+encodeURIComponent(sel));const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='sablegrit-'+sel.replace(/[^a-z0-9]+/gi,'-')+'.stix.json';a.click();URL.revokeObjectURL(a.href);$('stixout').textContent=d.objects.length+' objects';log('stix exported');}catch(e){log(String(e),'e');}};
+$('mispgo').onclick=async()=>{const sel=$('q').value.trim();if(!sel)return log('nothing selected','w');try{const d=await api('/api/misp?sel='+encodeURIComponent(sel));const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='sablegrit-'+sel.replace(/[^a-z0-9]+/gi,'-')+'.misp.json';a.click();URL.revokeObjectURL(a.href);$('stixout').textContent=d.Event.Attribute.length+' attributes';log('misp exported');}catch(e){log(String(e),'e');}};
+$('pdfgo').onclick=async()=>{const sel=$('q').value.trim();if(!sel)return log('nothing selected','w');try{const th=$('pdftheme').value;log('pdf '+sel+' ('+th+')');const r=await fetch('/api/dossier.pdf?sel='+encodeURIComponent(sel)+'&theme='+encodeURIComponent(th));if(!r.ok)throw new Error('HTTP '+r.status);const b=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='sablegrit-'+sel.replace(/[^a-z0-9]+/gi,'-')+'.pdf';a.click();URL.revokeObjectURL(a.href);$('pdfout').textContent=(b.size/1024).toFixed(1)+' KB';log('pdf exported');}catch(e){log(String(e),'e');}};
+async function loadPlugins(){try{const d=await api('/api/plugins');$('plug').innerHTML=d.plugins.map(p=>`<option value="${esc(p.name)}">${esc(p.name)} — ${esc(p.target)}${p.ready?'':' (key)'}</option>`).join('');}catch(e){log(String(e),'e');}}
+loadPlugins();
+
+/* self-audit */
+$('selfgo').onclick=async()=>{
+  const ids=$('selfids').value.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
+  if(!ids.length)return log('no ids','w');
+  try{
+    log('self-audit: '+ids.length+' ids');
+    const d=await api('/api/audit?ids='+encodeURIComponent(ids.join(','))+'&online='+($('selfonline').checked?1:0));
+    const box=$('selfres');box.classList.remove('dim');
+    box.innerHTML=d.targets.map(t=>{
+      const flags=[t.exposed.credentials?'credentials':'',t.exposed.plaintext_password?'plaintext':'',t.exposed.identity?'identity':'',t.exposed.network?'ip':''].filter(Boolean).join(' · ');
+      return `<div class="card"><div class="row"><b>${esc(t.target)}</b><span class="pill">${esc(t.risk.band)} ${t.risk.score}/100</span></div>`+
+        `<div class="dim">${t.records} records · ${t.sources.length} sources${flags?' · '+flags:''}</div>`+
+        t.sources.map(s=>`<div class="dim">${esc(s.source)} (${s.records})</div>`).join('')+
+        `<div style="margin-top:4px">${t.recommendations.map(r=>'<div class="dim">→ '+esc(r)+'</div>').join('')}</div></div>`;
+    }).join('');
+    $('selfout').textContent=`${d.summary.targets} targets · max ${d.summary.max_score}/100`;
+    log('self-audit done');
+  }catch(e){log(String(e),'e');}
+};
+
+async function loadWatch(){try{const w=await api('/api/watch');const a=await api('/api/alerts?all=1');const watch=w.watch||[],alerts=a.alerts||[];const sev=x=>x==='high'?'var(--red)':x==='warn'?'var(--amber)':'var(--ph)';$('watchout').innerHTML=(watch.length?watch.map(x=>`<div class="card"><div class="row"><b>${esc(x.selector)}</b><span class="pill">${x.last_records<0?'new':x.last_records+' rec'}</span></div><div class="dim">${esc(x.note||'')}${x.unread?' · <span style="color:var(--amber)">'+x.unread+' unread</span>':''} · ${esc(x.last_run||'ещё не запускался')}</div></div>`).join(''):'<div class="dim">пусто — добавь selector</div>')+(alerts.length?'<div class="dim" style="margin-top:8px">ALERTS</div>'+alerts.map(x=>`<div class="card"><div class="row"><b style="color:${sev(x.severity)}">${esc(x.severity)}</b><span class="dim">${esc(x.created)}</span></div><div>${esc(x.selector)} — ${esc(x.message)}</div></div>`).join(''):'');}catch(e){log(String(e),'e');}}
+$('watchadd').onclick=async()=>{const sel=$('watchsel').value.trim();if(!sel)return;try{await api('/api/watch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({selector:sel})});log('watch + '+sel);loadWatch();}catch(e){log(String(e),'e');}};
+$('watchrun').onclick=async()=>{try{const d=await api('/api/watch/run',{method:'POST'});log(`watch run: ${d.checked} · новых ${d.new_alert_count}`);loadWatch();}catch(e){log(String(e),'e');}};
+$('watchack').onclick=async()=>{try{const d=await api('/api/alerts/ack',{method:'POST'});log('acked '+d.acked);loadWatch();}catch(e){log(String(e),'e');}};
+loadWatch();
+
+/* tabs */
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');for(const t of ['sig','self','vec','watch','meta','ing'])$('panel-'+t).style.display=t===b.dataset.tab?'':'none';if(b.dataset.tab==='watch')loadWatch();});
+
+/* drag & drop */
+const drop=$('drop');let dragDepth=0;
+addEventListener('dragenter',e=>{e.preventDefault();dragDepth++;drop.classList.add('on');});
+addEventListener('dragleave',e=>{e.preventDefault();if(--dragDepth<=0){dragDepth=0;drop.classList.remove('on');}});
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',async e=>{e.preventDefault();dragDepth=0;drop.classList.remove('on');const f=e.dataTransfer.files[0];if(!f)return;log('dropped '+f.name+' · '+(f.size/1048576).toFixed(1)+' MB');const isImg=/\.(jpe?g|png|gif|webp|bmp)$/i.test(f.name);if(!isImg){document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab==='ing'));for(const t of ['sig','self','vec','watch','meta','ing'])$('panel-'+t).style.display=t==='ing'?'':'none';await uploadFile(f);return;}try{const d=await api('/api/meta?name='+encodeURIComponent(f.name));$('metaout').innerHTML='<pre style="white-space:pre-wrap">'+esc(JSON.stringify(d,null,2))+'</pre>';}catch(err){log(String(err),'e');}});
+
+async function refreshStats(){try{const s=await api('/api/stats');$('stat').textContent=`${s.records} records · ${s.sources.length} sources · FTS5 ${s.fts?'on':'off'} · up ${s.uptime}`;}catch(e){log(String(e),'e');}}
+refreshStats();setInterval(refreshStats,15000);
+log('sablegrit console ready');
+</script>
+</body>
+</html>

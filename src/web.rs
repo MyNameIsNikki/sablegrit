@@ -1,0 +1,958 @@
+//! Local dashboard: axum on 127.0.0.1, single embedded page, JSON API.
+//! Binds loopback only — this is a workstation tool, not a public service.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use anyhow::Result;
+use axum::{
+    body::Body,
+    extract::{Query, State},
+    http::{header, StatusCode},
+    response::{Html, IntoResponse, Response},
+    routing::{delete, get, post},
+    Json, Router,
+};
+use futures_util::StreamExt;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
+
+use crate::crawl::{self, CrawlConfig};
+use crate::models::Kind;
+use crate::store::Store;
+use crate::{audit, consent, engines, evidence, face, ingest, mcp, meta, misp, pdf, plugins, report, resolve, telegram, verify, watch, wmn};
+
+#[derive(Clone)]
+pub struct AppState {
+    db: Arc<Mutex<Store>>,
+    db_path: PathBuf,
+    started: Instant,
+}
+
+pub struct ApiError(StatusCode, String);
+
+impl ApiError {
+    fn bad(msg: impl std::fmt::Display) -> Self {
+        ApiError(StatusCode::BAD_REQUEST, msg.to_string())
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, self.1).into_response()
+    }
+}
+
+type ApiResult = Result<Json<Value>, ApiError>;
+
+#[derive(Deserialize)]
+struct SelQ {
+    sel: String,
+    #[serde(default)]
+    hops: Option<usize>,
+    #[serde(default)]
+    theme: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SearchQ {
+    q: String,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UploadQ {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SourceQ {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct MetaQ {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AuditQ {
+    /// Comma-separated selectors (or bare values).
+    ids: String,
+    #[serde(default)]
+    online: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct CrawlQ {
+    url: String,
+    #[serde(default)]
+    depth: Option<usize>,
+    #[serde(default)]
+    pages: Option<usize>,
+    #[serde(default)]
+    proxy: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IngestReq {
+    path: String,
+    source: String,
+}
+
+#[derive(Deserialize)]
+struct TgQ {
+    t: String,
+    #[serde(default)]
+    posts: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct RunQ {
+    name: String,
+    target: String,
+}
+
+#[derive(Deserialize)]
+struct EnginesQ {
+    path: String,
+    #[serde(default)]
+    public_url: Option<String>,
+    #[serde(default)]
+    match_dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WmnQ {
+    u: String,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    cats: Option<String>,
+    #[serde(default)]
+    site: Option<String>,
+    #[serde(default)]
+    deep: Option<u8>,
+    #[serde(default)]
+    save: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct ConsentQ {
+    sel: String,
+}
+
+#[derive(Deserialize)]
+struct FaceQ {
+    path: String,
+    #[serde(default)]
+    match_dir: Option<String>,
+    #[serde(default)]
+    threshold: Option<f32>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct EvidenceQ {
+    dir: String,
+    #[serde(default)]
+    theme: Option<String>,
+}
+
+pub fn run(store: Store, db_path: PathBuf, host: String, port: u16) -> Result<()> {
+    let state = AppState {
+        db: Arc::new(Mutex::new(store)),
+        db_path,
+        started: Instant::now(),
+    };
+    let app = Router::new()
+        .route("/", get(index))
+        .route("/api/stats", get(stats))
+        .route("/api/sources", get(sources))
+        .route("/api/search", get(search))
+        .route("/api/lookup", get(lookup))
+        .route("/api/resolve", get(resolve_sel))
+        .route("/api/verify", get(verify_sel))
+        .route("/api/dossier", get(dossier))
+        .route("/api/dossier.pdf", get(dossier_pdf))
+        .route("/api/report", get(report_html))
+        .route("/api/meta", get(meta_extract))
+        .route("/api/crawl", get(crawl_url))
+        .route("/api/tg", get(tg_probe))
+        .route("/api/plugins", get(plugin_list))
+        .route("/api/plugin", get(plugin_run))
+        .route("/api/engines", get(engines_inspect))
+        .route("/api/stix", get(stix_bundle))
+        .route("/api/misp", get(misp_event))
+        .route("/api/wmn", get(wmn_scan))
+        .route("/api/audit", get(self_audit))
+        .route("/api/consent", get(consent_status))
+        .route("/api/subjects", get(subject_list))
+        .route("/api/face", get(face_scan))
+        .route("/api/evidence", get(evidence_verify))
+        .route("/api/evidence.pdf", get(evidence_pdf))
+        .route("/api/ingest", post(ingest_dump))
+        .route("/api/upload", post(upload))
+        .route("/api/uploads", get(uploads))
+        .route("/api/watch", get(watch_list).post(watch_add))
+        .route("/api/watch/run", post(watch_run_http))
+        .route("/api/alerts", get(alerts_list))
+        .route("/api/alerts/ack", post(alerts_ack))
+        .route("/mcp", post(mcp_http))
+        .route("/api/source", delete(drop_source))
+        .with_state(state);
+
+    let addr = format!("{host}:{port}");
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async move {
+        let listener = tokio::net::TcpListener::bind(&addr).await?;
+        println!("[+] sablegrit console → http://{addr}");
+        println!("[=] loopback only. ctrl-c to stop.");
+        axum::serve(listener, app).await?;
+        Ok::<(), anyhow::Error>(())
+    })
+}
+
+async fn index() -> Html<&'static str> {
+    Html(include_str!("web/index.html"))
+}
+
+fn lock(state: &AppState) -> Result<std::sync::MutexGuard<'_, Store>> {
+    state.db.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))
+}
+
+async fn stats(State(state): State<AppState>) -> ApiResult {
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        let secs = state.started.elapsed().as_secs();
+        Ok(json!({
+            "records": store.total()?,
+            "fts": store.has_fts(),
+            "sources": store.sources()?.iter().map(|(s, n)| json!({"source": s, "records": n})).collect::<Vec<_>>(),
+            "uptime": format!("{}m{:02}s", secs / 60, secs % 60),
+            "db": state.db_path.display().to_string(),
+        }))
+    })()?;
+    Ok(Json(v))
+}
+
+async fn sources(State(state): State<AppState>) -> ApiResult {
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        Ok(json!(store.sources()?))
+    })()?;
+    Ok(Json(v))
+}
+
+async fn search(State(state): State<AppState>, Query(q): Query<SearchQ>) -> ApiResult {
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        let limit = q.limit.unwrap_or(100).min(1000);
+        Ok(json!(store.search_in(&q.q, limit, q.source.as_deref())?))
+    })()?;
+    Ok(Json(v))
+}
+
+async fn lookup(State(state): State<AppState>, Query(q): Query<SelQ>) -> ApiResult {
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        let (kind, value) = Kind::parse(&q.sel);
+        let recs = match kind.column() {
+            Some(col) => store.lookup(col, value)?,
+            None => store.search(&q.sel, 200)?,
+        };
+        Ok(json!(recs))
+    })()?;
+    Ok(Json(v))
+}
+
+async fn resolve_sel(State(state): State<AppState>, Query(q): Query<SelQ>) -> ApiResult {
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        let res = resolve::resolve(&store, &q.sel, q.hops.unwrap_or(2))?;
+        Ok(resolve::as_json(&res))
+    })()?;
+    Ok(Json(v))
+}
+
+async fn verify_sel(State(state): State<AppState>, Query(q): Query<SelQ>) -> ApiResult {
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        Ok(verify::verify(&store, &q.sel)?)
+    })()?;
+    Ok(Json(v))
+}
+
+async fn dossier(State(state): State<AppState>, Query(q): Query<SelQ>) -> ApiResult {
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        let md = report::dossier(&store, &q.sel)?;
+        Ok(json!({ "selector": q.sel, "markdown": md }))
+    })()?;
+    Ok(Json(v))
+}
+
+async fn dossier_pdf(
+    State(state): State<AppState>,
+    Query(q): Query<SelQ>,
+) -> Result<impl IntoResponse, ApiError> {
+    let store = state.db.clone();
+    let sel = q.sel.clone();
+    let theme = q.theme.unwrap_or_else(|| "dark".to_string());
+    let data = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+        let guard = store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        pdf::bytes(&guard, &sel, &theme)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(([(header::CONTENT_TYPE, "application/pdf")], data))
+}
+
+async fn self_audit(State(state): State<AppState>, Query(q): Query<AuditQ>) -> ApiResult {
+    let targets: Vec<String> = q
+        .ids
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if targets.is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "no ids given".into()));
+    }
+    let online = q.online.unwrap_or(0) != 0;
+    let store = state.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let guard = store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        audit::audit(&guard, &targets, online)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(Json(v))
+}
+
+async fn report_html(State(state): State<AppState>, Query(q): Query<SelQ>) -> ApiResult {
+    let body = (|| -> Result<String> {
+        let store = lock(&state)?;
+        report::html(&store, &q.sel)
+    })()?;
+    Ok(Json(json!({ "selector": q.sel, "html": body })))
+}
+
+async fn meta_extract(State(_state): State<AppState>, Query(q): Query<MetaQ>) -> ApiResult {
+    let path = (|| -> Result<PathBuf> {
+        if let Some(p) = q.path.filter(|p| !p.trim().is_empty()) {
+            let pb = PathBuf::from(p);
+            if !pb.is_file() {
+                return Err(anyhow::anyhow!("not a file: {}", pb.display()));
+            }
+            return Ok(pb);
+        }
+        if let Some(name) = q.name.filter(|n| !n.trim().is_empty()) {
+            if let Some(found) = find_file(&name) {
+                return Ok(found);
+            }
+            return Err(anyhow::anyhow!("`{name}` not found in home folders"));
+        }
+        Err(anyhow::anyhow!("pass ?path= or ?name="))
+    })()?;
+    let v = meta::extract(&path)?;
+    Ok(Json(v))
+}
+
+async fn crawl_url(State(_state): State<AppState>, Query(q): Query<CrawlQ>) -> ApiResult {
+    let cfg = CrawlConfig {
+        max_pages: q.pages.unwrap_or(6).clamp(1, 30),
+        max_depth: q.depth.unwrap_or(1).clamp(0, 3),
+        proxy: q.proxy,
+        ..Default::default()
+    };
+    let url = q.url.clone();
+    let v = tokio::task::spawn_blocking(move || crawl::crawl(&url, &cfg))
+        .await
+        .map_err(|e| ApiError::bad(format!("task: {e}")))??;
+    Ok(Json(v))
+}
+
+async fn tg_probe(Query(q): Query<TgQ>) -> ApiResult {
+    let posts = q.posts.unwrap_or(10).clamp(1, 50);
+    let target = q.t.clone();
+    let v = tokio::task::spawn_blocking(move || telegram::probe(&target, posts))
+        .await
+        .map_err(|e| ApiError::bad(format!("task: {e}")))??;
+    Ok(Json(v))
+}
+
+async fn plugin_list() -> ApiResult {
+    Ok(Json(plugins::list()))
+}
+
+async fn plugin_run(Query(q): Query<RunQ>) -> ApiResult {
+    let (name, target) = (q.name.clone(), q.target.clone());
+    let v = tokio::task::spawn_blocking(move || plugins::run(&name, &target))
+        .await
+        .map_err(|e| ApiError::bad(format!("task: {e}")))??;
+    Ok(Json(v))
+}
+
+async fn engines_inspect(Query(q): Query<EnginesQ>) -> ApiResult {
+    let path = PathBuf::from(q.path.clone());
+    if !path.is_file() {
+        return Err(ApiError::bad(format!("not a file: {}", path.display())));
+    }
+    let public_url = q.public_url.clone();
+    let match_dir = q.match_dir.clone();
+    let v = tokio::task::spawn_blocking(move || {
+        let mut v = engines::analyze(&path, public_url.as_deref())?;
+        if let Some(dir) = match_dir {
+            let dh = engines::dhash(&path)?;
+            v["local_match"] = engines::scan_dir(Path::new(&dir), dh, 50)?;
+        }
+        Ok::<Value, anyhow::Error>(v)
+    })
+    .await
+    .map_err(|e| ApiError::bad(format!("task: {e}")))??;
+    Ok(Json(v))
+}
+
+async fn stix_bundle(State(state): State<AppState>, Query(q): Query<SelQ>) -> ApiResult {
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        report::stix(&store, &q.sel)
+    })()?;
+    Ok(Json(v))
+}
+
+async fn misp_event(State(state): State<AppState>, Query(q): Query<SelQ>) -> ApiResult {
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        misp::event(&store, &q.sel)
+    })()?;
+    Ok(Json(v))
+}
+
+async fn wmn_scan(State(state): State<AppState>, Query(q): Query<WmnQ>) -> ApiResult {
+    let username = q.u.clone();
+    let opts = wmn::ScanOpts {
+        limit: q.limit.unwrap_or(0),
+        concurrency: 16,
+        timeout: 12,
+        refresh: false,
+        deep: q.deep.unwrap_or(0) == 1,
+        cats: q
+            .cats
+            .as_deref()
+            .map(|s| {
+                s.split(',')
+                    .map(|c| c.trim().to_string())
+                    .filter(|c| !c.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        sites: q
+            .site
+            .as_deref()
+            .map(|s| {
+                s.split(',')
+                    .map(|c| c.trim().to_string())
+                    .filter(|c| !c.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        proxy: None,
+    };
+    let v = tokio::task::spawn_blocking(move || wmn::scan_with(&username, &opts))
+        .await
+        .map_err(|e| ApiError::bad(format!("task: {e}")))??;
+    if q.save.unwrap_or(0) == 1 {
+        let u = v["username"].as_str().unwrap_or(&q.u).to_string();
+        let store = state.db.clone();
+        let result = v.clone();
+        let saved = tokio::task::spawn_blocking(move || -> Result<usize> {
+            let mut guard = store.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+            wmn::save(&mut guard, &result, &u, "wmn")
+        })
+        .await
+        .map_err(|e| ApiError::bad(format!("task: {e}")))??;
+        let mut out = v;
+        out["saved"] = json!(saved);
+        return Ok(Json(out));
+    }
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct WatchReq {
+    selector: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AlertsQ {
+    #[serde(default)]
+    all: Option<u8>,
+}
+
+async fn watch_list(State(state): State<AppState>) -> ApiResult {
+    let store = lock(&state)?;
+    Ok(Json(watch::list(&store)?))
+}
+
+async fn watch_add(State(state): State<AppState>, Json(req): Json<WatchReq>) -> ApiResult {
+    let (id, created) = {
+        let store = lock(&state)?;
+        watch::add(&store, &req.selector, req.note.as_deref())?
+    };
+    Ok(Json(json!({ "id": id, "created": created })))
+}
+
+async fn watch_run_http(State(state): State<AppState>) -> ApiResult {
+    let db = state.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let store = db.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        watch::run(&store)
+    })
+    .await
+    .map_err(|e| ApiError::bad(format!("task: {e}")))??;
+    Ok(Json(v))
+}
+
+async fn alerts_list(State(state): State<AppState>, Query(q): Query<AlertsQ>) -> ApiResult {
+    let store = lock(&state)?;
+    Ok(Json(watch::alerts(&store, q.all.unwrap_or(0) == 1)?))
+}
+
+async fn alerts_ack(State(state): State<AppState>) -> ApiResult {
+    let store = lock(&state)?;
+    Ok(Json(json!({ "acked": watch::ack(&store)? })))
+}
+
+/// MCP over HTTP: one JSON-RPC message per POST, no sessions. Enough for
+/// clients that speak the streamable-HTTP transport without SSE.
+async fn mcp_http(State(state): State<AppState>, Json(req): Json<Value>) -> Response {
+    let db = state.db.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<Option<Value>> {
+        let mut store = db.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        Ok(mcp::handle(&mut store, &req))
+    })
+    .await;
+
+    match result {
+        Ok(Ok(Some(v))) => Json(v).into_response(),
+        Ok(Ok(None)) => StatusCode::ACCEPTED.into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("task: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn ingest_dump(State(state): State<AppState>, Json(req): Json<IngestReq>) -> ApiResult {
+    let v = (|| -> Result<Value> {
+        let path = PathBuf::from(&req.path);
+        if !path.exists() {
+            return Err(anyhow::anyhow!("path not found: {}", path.display()));
+        }
+        let files = collect_files(&path)?;
+        if files.is_empty() {
+            return Err(anyhow::anyhow!("no ingestable files under {}", path.display()));
+        }
+        let mut store = lock(&state)?;
+        let mut lines = 0usize;
+        let mut written = 0usize;
+        for f in &files {
+            let st = ingest::ingest_path(&mut store, f, &req.source)?;
+            lines += st.lines;
+            written += st.written;
+            let (name, format, sha, size) = ingest::file_meta(f)?;
+            store.record_ingestion(
+                &req.source,
+                &name,
+                &format,
+                &sha,
+                size,
+                st.written as i64,
+                &f.display().to_string(),
+                &report::now_iso8601(),
+            )?;
+        }
+        Ok(json!({
+            "files": files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(),
+            "lines": lines,
+            "written": written,
+            "total": store.total()?,
+        }))
+    })()?;
+    Ok(Json(v))
+}
+
+/// Larger dumps are streamed to disk, then ingested in the blocking pool.
+const MAX_UPLOAD: u64 = 512 * 1024 * 1024;
+
+fn sanitize_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' })
+        .collect();
+    if cleaned.is_empty() || cleaned.starts_with('.') {
+        "upload.bin".to_string()
+    } else {
+        cleaned.chars().take(120).collect()
+    }
+}
+
+fn default_source(name: &str) -> String {
+    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
+    let cleaned: String = stem
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c))
+        .collect();
+    if cleaned.is_empty() {
+        "upload".to_string()
+    } else {
+        cleaned.chars().take(48).collect()
+    }
+}
+
+/// Best-effort format detection for uploads that arrive without a filename.
+fn sniff_ext(path: &Path) -> &'static str {
+    use std::io::{BufRead, BufReader, Read};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return "txt";
+    };
+    let mut head = [0u8; 16];
+    let n = f.read(&mut head).unwrap_or(0);
+    if n == 16 && &head == b"SQLite format 3\0" {
+        return "db";
+    }
+    let mut line = String::new();
+    let mut reader = BufReader::new(f);
+    let _ = reader.read_line(&mut line);
+    if line.contains('\t') && !line.contains(',') {
+        return "tsv";
+    }
+    if line.contains(',') {
+        return "csv";
+    }
+    "txt"
+}
+
+async fn upload(
+    State(state): State<AppState>,
+    Query(q): Query<UploadQ>,
+    body: Body,
+) -> ApiResult {
+    let given_name = q.name.as_deref().map(sanitize_name);
+    let name = given_name.clone().unwrap_or_else(|| "upload.bin".to_string());
+    let source = q
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| sanitize_name(s).to_lowercase())
+        .unwrap_or_else(|| default_source(&name));
+
+    let dir = state
+        .db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("uploads");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| ApiError::bad(format!("create {}: {e}", dir.display())))?;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let dest = dir.join(format!("{stamp}-{name}"));
+    let mut file = tokio::fs::File::create(&dest)
+        .await
+        .map_err(|e| ApiError::bad(format!("create {}: {e}", dest.display())))?;
+
+    let mut stream = body.into_data_stream();
+    let mut total: u64 = 0;
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&dest).await;
+                return Err(ApiError::bad(format!("upload aborted: {e}")));
+            }
+        };
+        total += chunk.len() as u64;
+        if total > MAX_UPLOAD {
+            drop(file);
+            let _ = tokio::fs::remove_file(&dest).await;
+            return Err(ApiError::bad("upload too large: max 512 MiB per file"));
+        }
+        if let Err(e) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&dest).await;
+            return Err(ApiError::bad(format!("write {}: {e}", dest.display())));
+        }
+    }
+    let _ = file.flush().await;
+    drop(file);
+    if total == 0 {
+        let _ = tokio::fs::remove_file(&dest).await;
+        return Err(ApiError::bad("empty upload"));
+    }
+
+    let mut dest = dest;
+    let mut display_name = name.clone();
+    if given_name.is_none() {
+        let ext = sniff_ext(&dest);
+        let renamed = dest.with_extension(ext);
+        if renamed != dest {
+            std::fs::rename(&dest, &renamed)
+                .map_err(|e| ApiError::bad(format!("rename {}: {e}", dest.display())))?;
+            dest = renamed;
+        }
+        display_name = format!("upload.{ext}");
+    }
+
+    let dest2 = dest.clone();
+    let src2 = source.clone();
+    let orig_name = display_name.clone();
+    let db = state.db.clone();
+    let task = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let mut store = db.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        let stats = ingest::ingest_path(&mut store, &dest2, &src2)?;
+        let (_stored, format, sha, size) = ingest::file_meta(&dest2)?;
+        store.record_ingestion(
+            &src2,
+            &orig_name,
+            &format,
+            &sha,
+            size,
+            stats.written as i64,
+            &dest2.display().to_string(),
+            &report::now_iso8601(),
+        )?;
+        Ok(json!({
+            "source": src2,
+            "file": orig_name,
+            "format": format,
+            "sha256": sha,
+            "size_bytes": size,
+            "lines": stats.lines,
+            "written": stats.written,
+            "total": store.total()?,
+            "saved_to": dest2.display().to_string(),
+        }))
+    })
+    .await;
+
+    match task {
+        Ok(Ok(v)) => Ok(Json(v)),
+        Ok(Err(e)) => {
+            let _ = tokio::fs::remove_file(&dest).await;
+            Err(e.into())
+        }
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&dest).await;
+            Err(ApiError::bad(format!("ingest task failed: {e}")))
+        }
+    }
+}
+
+async fn uploads(State(state): State<AppState>) -> ApiResult {
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        Ok(json!(store.ingestions()?))
+    })()?;
+    Ok(Json(v))
+}
+
+async fn drop_source(State(state): State<AppState>, Query(q): Query<SourceQ>) -> ApiResult {
+    let mut store = lock(&state)?;
+    let (recs, logs) = store.drop_source(&q.name)?;
+    Ok(Json(json!({
+        "source": q.name,
+        "deleted_records": recs,
+        "deleted_ingestions": logs,
+        "total": store.total()?,
+    })))
+}
+
+fn collect_files(path: &Path) -> Result<Vec<PathBuf>> {
+    if path.is_file() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        let p = entry.path();
+        if p.is_file() {
+            out.push(p);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Look for a dropped filename in the usual user folders (shallow walk).
+fn find_file(name: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)?;
+    let mut roots = Vec::new();
+    for sub in [
+        "Downloads",
+        "Desktop",
+        "Pictures",
+        "Documents",
+        "Videos",
+        "OneDrive\\Downloads",
+        "OneDrive\\Desktop",
+        "OneDrive\\Pictures",
+    ] {
+        let p = home.join(sub);
+        if p.is_dir() {
+            roots.push(p);
+        }
+    }
+    for root in roots {
+        if let Some(found) = walk(&root, name, 0) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn walk(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+    if depth > 3 {
+        return None;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(f) = walk(&p, name, depth + 1) {
+                return Some(f);
+            }
+        } else if p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.eq_ignore_ascii_case(name))
+            .unwrap_or(false)
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+async fn consent_status(State(state): State<AppState>, Query(q): Query<ConsentQ>) -> ApiResult {
+    let guard = state
+        .db
+        .lock()
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "db lock poisoned".into()))?;
+    Ok(Json(consent::status(&guard, &q.sel)?))
+}
+
+async fn subject_list(State(state): State<AppState>) -> ApiResult {
+    let guard = state
+        .db
+        .lock()
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "db lock poisoned".into()))?;
+    Ok(Json(consent::list_json(&guard)?))
+}
+
+async fn face_scan(Query(q): Query<FaceQ>) -> ApiResult {
+    let v = tokio::task::spawn_blocking(move || -> Result<Value> {
+        if let Some(model) = q.model.as_deref() {
+            #[cfg(feature = "onnx")]
+            {
+                let nf = crate::neural::NeuralFace::load(Path::new(model))?;
+                let emb = nf.embed(Path::new(&q.path))?;
+                let mut v = crate::neural::result(Path::new(model), Path::new(&q.path), &emb);
+                if let Some(dir) = q.match_dir.as_deref() {
+                    let hits = nf.scan(
+                        Path::new(dir),
+                        &emb,
+                        q.threshold.unwrap_or(0.5),
+                        50,
+                    )?;
+                    v["matches"] = json!(hits);
+                }
+                return Ok(v);
+            }
+            #[cfg(not(feature = "onnx"))]
+            {
+                let _ = model;
+                anyhow::bail!(
+                    "нейро-эмбеддер не вкомпилирован; пересобери: cargo build --release --features onnx"
+                );
+            }
+        }
+        let mut v = face::describe(Path::new(&q.path))?;
+        if let Some(dir) = q.match_dir.as_deref() {
+            let sig = face::signature(Path::new(&q.path))?;
+            let hits = face::scan(
+                Path::new(dir),
+                &sig,
+                q.threshold.unwrap_or(0.88),
+                50,
+            );
+            v["matches"] = json!(hits);
+        }
+        Ok(v)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(Json(v))
+}
+
+async fn evidence_pdf(Query(q): Query<EvidenceQ>) -> Result<impl IntoResponse, ApiError> {
+    let theme = q.theme.unwrap_or_else(|| "dark".into());
+    let data = tokio::task::spawn_blocking(move || {
+        pdf::evidence_bytes(Path::new(&q.dir), &theme)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(([(header::CONTENT_TYPE, "application/pdf")], data))
+}
+
+async fn evidence_verify(Query(q): Query<EvidenceQ>) -> ApiResult {
+    let v = tokio::task::spawn_blocking(move || evidence::verify(Path::new(&q.dir)))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(Json(v))
+}
