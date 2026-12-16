@@ -27,7 +27,7 @@ futures-util = "0.3"
 pdf-writer = "0.16.0"
 ttf-parser = "0.25.1"
 tract-onnx = { version = "0.21", optional = true }
-ratatui = "0.29"
+ratatui = "0.30"
 crossterm = "0.28"
 
 [features]
