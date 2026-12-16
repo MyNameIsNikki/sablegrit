@@ -13,12 +13,13 @@ use anyhow::{Context, Result};
 use image::imageops::FilterType;
 use serde_json::{json, Value};
 use tract_onnx::prelude::*;
+use tract_onnx::tract_core::plan::SimplePlan;
 
 use crate::face;
 
 const SIDE: u32 = 112;
 
-type Plan = SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>;
+type Plan = Arc<SimplePlan<TypedFact, Box<dyn TypedOp>>>;
 
 pub struct NeuralFace {
     plan: Plan,
@@ -67,7 +68,7 @@ impl NeuralFace {
             .next()
             .context("model returned no output")?
             .into_tensor();
-        let view = first.to_array_view::<f32>()?;
+        let view = first.to_plain_array_view::<f32>()?;
         let mut v: Vec<f32> = view.iter().copied().collect();
         let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
         for x in &mut v {
@@ -150,3 +151,5 @@ pub fn result(model: &Path, image: &Path, emb: &[f32]) -> Value {
         "note": "neural embedding · local only · ranked pre-filter, confirm every hit visually",
     })
 }
+
+
