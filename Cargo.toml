@@ -1,6 +1,6 @@
 [package]
 name = "sablegrit"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Sablegrit — local-first OSINT leak index and person-graph engine"
 
@@ -38,4 +38,6 @@ onnx = ["dep:tract-onnx"]
 [profile.release]
 lto = true
 codegen-units = 1
+
+
 

@@ -7,11 +7,11 @@
     "url": "https://github.com/MyNameIsNikki/sablegrit",
     "source": "github"
   },
-  "version": "0.1.1",
+  "version": "0.1.2",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/mynameisnikki/sablegrit:0.1.1",
+      "identifier": "ghcr.io/mynameisnikki/sablegrit:0.1.2",
       "transport": {
         "type": "stdio"
       },
@@ -25,3 +25,4 @@
     }
   ]
 }
+
