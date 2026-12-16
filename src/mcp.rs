@@ -161,22 +161,22 @@ fn tool(name: &str, description: &str, properties: Value, required: Value) -> Va
 }
 
 fn selector_prop() -> Value {
-    json!({ "type": "string", "description": "email:value, phone:value, username:value or hash:value" })
+    json!({ "type": "string", "description": "Typed selector: email:sam@example.com, phone:+15551234567, username:bobby or hash:<md5|sha1|sha256|bcrypt>. The prefix decides which column is queried." })
 }
 
 pub fn tool_defs() -> Value {
     json!([
         tool(
             "sablegrit_stats",
-            "Index health: record count, sources, whether FTS5 is enabled.",
+            "Report index health: total records, per-source counts, and whether FTS5 is enabled. Call this first in a session to confirm the local database has data to search and to learn which source labels exist for filtering sablegrit_search.",
             json!({}),
             json!([])
         ),
         tool(
             "sablegrit_search",
-            "Full-text search across dumped records (falls back to LIKE when FTS5 is off).",
+            "Full-text search across ingested dump records (FTS5, falling back to LIKE). Returns matching rows with source label, line number and a one-line summary. Use it for fragments such as a surname, domain or partial handle; use sablegrit_lookup when you already hold a complete email, phone, username or hash.",
             json!({
-                "query": { "type": "string" },
+                "query": { "type": "string", "description": "Words or fragment to match, e.g. bobby or gmail.com" },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
                 "source": { "type": "string", "description": "Only rows from this ingested source label" }
             }),
@@ -184,28 +184,28 @@ pub fn tool_defs() -> Value {
         ),
         tool(
             "sablegrit_lookup",
-            "Exact selector lookup, e.g. email:sam@example.com or username:bobby.",
+            "Exact match on one typed selector (email:, phone:, username:, hash:) across every ingested source. Returns all records that carry that identifier. Use it once the identifier is precise; prefer sablegrit_search for partial strings.",
             json!({ "selector": selector_prop() }),
             json!(["selector"])
         ),
         tool(
             "sablegrit_resolve",
-            "Identity resolution: clusters, graph nodes/edges, timeline, confidence.",
+            "Cluster identities from a selector by expanding shared identifiers up to `hops` links. Returns clusters with scores and Admiralty grades, a node/edge graph, and a chronological timeline. Use it to see which accounts plausibly belong to one person; treat clusters as hypotheses, not proof.",
             json!({
                 "selector": selector_prop(),
-                "hops": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 }
+                "hops": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2, "description": "How many identifier links to follow; higher is broader and noisier" }
             }),
             json!(["selector"])
         ),
         tool(
             "sablegrit_verify",
-            "Corroboration across sources, Admiralty confidence, contradictions.",
+            "Corroborate a selector across independent sources: distinct source count, confidence score, Admiralty grade, and explicit contradictions (conflicting names, phones, emails). Use it to judge whether a match is real or an artefact of one noisy dump.",
             json!({ "selector": selector_prop() }),
             json!(["selector"])
         ),
         tool(
             "sablegrit_dossier",
-            "Render a dossier for a selector.",
+            "Render an evidence dossier for a selector as markdown (default), STIX 2.1 bundle, MISP 2.4 event, or self-contained HTML with a force graph. Returns the document text, cites provenance and confidence, and never invents facts; markdown is the most token-efficient format.",
             json!({
                 "selector": selector_prop(),
                 "format": { "type": "string", "enum": ["markdown", "stix", "misp", "html"], "default": "markdown" }
@@ -214,11 +214,11 @@ pub fn tool_defs() -> Value {
         ),
         tool(
             "sablegrit_wmn",
-            "WhatsMyName public-profile presence check (passive, one request per site).",
+            "Check whether a username exists on public sites from the WhatsMyName dataset (about 690 sites), optionally filtered by site-name substrings or categories, with an optional second pass on the profile URL. Returns found profile URLs and per-site errors; hits are weak signals that still need human review. Passive: one GET per site, no login.",
             json!({
-                "username": { "type": "string" },
+                "username": { "type": "string", "description": "Username to check; no @ and no URL" },
                 "site": { "type": "string", "description": "Comma list of site-name substrings, e.g. github,reddit" },
-                "cats": { "type": "string", "description": "Comma list of WhatsMyName categories" },
+                "cats": { "type": "string", "description": "Comma list of WhatsMyName categories, e.g. social,tech" },
                 "limit": { "type": "integer", "description": "0 = all sites", "default": 0 },
                 "deep": { "type": "boolean", "description": "Second pass on uri_pretty; hits are weak signals" }
             }),
@@ -226,24 +226,24 @@ pub fn tool_defs() -> Value {
         ),
         tool(
             "sablegrit_telegram",
-            "Public t.me profile and recent posts for a username or t.me link.",
+            "Fetch a public t.me profile (title, bio, subscriber count, photo) and recent posts with dates and view counts. Accepts @username, a bare username, or t.me links. Public pages only; private channels and invite links are rejected.",
             json!({
-                "target": { "type": "string" },
+                "target": { "type": "string", "description": "@username, username, or https://t.me/username" },
                 "posts": { "type": "integer", "minimum": 1, "maximum": 20, "default": 8 }
             }),
             json!(["target"])
         ),
         tool(
             "sablegrit_meta",
-            "Metadata for a local photo/video: sha256, EXIF, GPS, ffprobe streams.",
+            "Extract metadata from a local photo or video: sha256, size, image dimensions, EXIF tags, GPS coordinates, and ffprobe streams when available. Returns JSON; EXIF and GPS are null when the file carries none.",
             json!({ "path": { "type": "string", "description": "Absolute path or path under the home folder" } }),
             json!(["path"])
         ),
         tool(
             "sablegrit_crawl",
-            "Safe passive crawl: same-origin BFS, robots.txt, deny-list, no downloads or execution.",
+            "Passive same-origin crawl of a public URL for triage: obeys robots.txt, applies a deny-list and binary sniffing, and returns status, title, extracted text and links per page, plus blocked URLs with reasons. Never logs in, downloads files or executes anything; execution is none by design.",
             json!({
-                "url": { "type": "string" },
+                "url": { "type": "string", "description": "Seed URL; must be http(s) and not on the deny-list" },
                 "depth": { "type": "integer", "minimum": 0, "maximum": 2, "default": 1 },
                 "max_pages": { "type": "integer", "minimum": 1, "maximum": 20, "default": 6 }
             }),
@@ -251,7 +251,7 @@ pub fn tool_defs() -> Value {
         ),
         tool(
             "sablegrit_wayback",
-            "Wayback Machine CDX snapshots for a URL (no live request to the target).",
+            "List Wayback Machine CDX snapshots for a URL without touching the live target. Returns timestamps, original URLs, status codes and MIME types, collapsed by day; use it to inspect history when the site is down or changed.",
             json!({
                 "url": { "type": "string" },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 40 }
@@ -260,22 +260,22 @@ pub fn tool_defs() -> Value {
         ),
         tool(
             "sablegrit_plugin",
-            "Read-only enrichment plugin: crtsh, dns, github, hibp or dorks.",
+            "Run one read-only enrichment plugin: crtsh (certificate-transparency subdomains), dns (A records), github (public profile), hibp (breach exposure; needs SABLEGRIT_HIBP_KEY), or dorks (ready-made search URLs). GET only, no login; a missing key returns a clear error instead of a silent skip.",
             json!({
                 "name": { "type": "string", "enum": ["crtsh", "dns", "github", "hibp", "dorks"] },
-                "target": { "type": "string", "description": "Domain, username or selector depending on plugin" }
+                "target": { "type": "string", "description": "Domain for crtsh/dns, username for github, email/selector for hibp, selector for dorks" }
             }),
             json!(["name", "target"])
         ),
         tool(
             "sablegrit_watch_list",
-            "Watchlist entries with last-checked record counts.",
+            "List watchlist selectors with notes, last-check time, last record count and unread alert totals. Use it to see which identities are being tracked before running further checks.",
             json!({}),
             json!([])
         ),
         tool(
             "sablegrit_alerts",
-            "Unread watchlist alerts (or all with all=true).",
+            "Return recent watchlist alerts (unread by default, or the last 200 with all=true) with severity and message. Alerts fire when record counts change, records disappear, or the contradiction set shifts between sources.",
             json!({ "all": { "type": "boolean", "default": false } }),
             json!([])
         )
@@ -659,7 +659,8 @@ pub fn handle(store: &mut Store, req: &Value) -> Option<Value> {
                 .unwrap_or(PROTOCOL_VERSION),
             "capabilities": {
                 "tools": { "listChanged": false },
-                "resources": { "listChanged": false }
+                "resources": { "listChanged": false },
+                "prompts": { "listChanged": false }
             },
             "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION },
             "instructions": INSTRUCTIONS
