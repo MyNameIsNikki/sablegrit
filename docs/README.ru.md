@@ -254,6 +254,64 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   `POST /mcp` принимает подписку, но push-канала у него нет — это ограничение
   протокола, а не баг.
 
+**Волна 16 — поиск фото и соцсетей по ФИО**
+- `name "<ФИО>" [--city <город>] [--offline] [--deep] [--limit-sites N]
+  [--max-usernames N] [--timeout S] [--proxy <url>] [--json]`: ФИО (кириллица
+  или латиница, токены можно писать раздельно) → локальный индекс (варианты
+  транслитерации в обе стороны, поля `name` и `raw`) → кластеры `resolve`
+  по найденным идентификаторам (email/phone/username/hash).
+- Online (по умолчанию): GitHub people search с проверкой отображаемого имени
+  (все токены ФИО, чтобы не тащить шум), публичный t.me-превью (аватар, имя,
+  bio), WhatsMyName по найденным username (лимит сайтов), `og:image` /
+  `twitter:image` с найденных страниц → фото-кандидаты с источником и
+  пометкой «сверять глазами». Плюс готовые ссылки ручного поиска: Yandex
+  картинки/люди, Google, Bing, VK, OK.ru, GitHub, tgstat, LinkedIn, X,
+  Instagram/TikTok через Bing.
+- `--offline` — только локальный индекс и ссылки, без сети. `--json` — сырой
+  JSON; `sablegrit_name` в MCP (15 tools); `GET /api/name?q=&city=&offline=1&
+  deep=1&limit_sites=&max_usernames=&timeout=`; вкладка **ФИО** в дашборде
+  (карточки: индекс, идентификаторы, кластеры, фото-кандидаты с миниатюрами,
+  профили WMN/t.me, ссылки). В командной строке дашборда `name:` или `фио:`
+  переключает на вкладку ФИО.
+- Ограничения: имена и аватары из открытых превью — эвристика, не
+  идентификация; в `--json` и UI это видно в поле `signal`/пометках.
+
+**Волна 17 — сильный поиск и двуязычный дашборд**
+- Поиск переписан (`src/search.rs`): несколько слов = И, но каждое слово может
+  совпасть в любом поле; префиксы и подстроки (`bobb` → `bobby`), транслит
+  RU↔EN в обе стороны (`Боб Иванов` находит `Bob Ivanov`), телефон по цифрам
+  независимо от `+7`/`8`/пробелов/дефисов (`+7 999 555-66-77` ↔
+  `89995556677`), хэш по префиксу (`9f86d081`), фильтры `email:`, `phone:`,
+  `username:`, `name:`, `hash:`, `address:`, `ip:`, `source:`, `raw:` (значение
+  с пробелами — в кавычках), нечёткий проход при опечатке в один символ
+  (`boby` → `bobby`).
+- FTS5-таблица перестроена на все поля (`raw, email, username, name, phone,
+  password_hash, address, ip, source`); старые 4-колоночные базы
+  пересобираются автоматически при открытии. LIKE-проход добирает подстроки и
+  телефоны, работает и на больших индексах (FTS-кандидаты + LIKE до 60k строк).
+- Релевантность: точное > слово > префикс > подстрока, вес поля, бонусы за
+  фразу и совпадение по нескольким полям; в ответе — `score`, `matched_fields`,
+  `matches` (термин, поле, качество, вариант), `facets` (по источникам, полям,
+  типам), `fuzzy`, `name_like`. Если запрос похож на ФИО, CLI/UI предлагают
+  перейти в поиск по ФИО.
+- CLI: `sablegrit search "<запрос>" [--limit N] [--source S] [--json]` —
+  человекочитаемый вывод показывает термин, варианты, счёт и объяснение
+  совпадений. API: `GET /api/search?q=&limit=&source=` теперь отдаёт
+  структурированный JSON (`query, terms, hits[{record,score,coverage,complete,
+  matched_fields,matches}], total, returned, took_ms, fts, fuzzy, name_like,
+  facets, notes`). MCP `sablegrit_search` возвращает то же с `score`,
+  `matched_fields`, `matches`, `total`, `fuzzy`, `name_like`, `facets`.
+- Dashboard: выбор языка **RU / EN** в шапке (сохраняется в `localStorage`,
+  переведены все строки, подсказки, кнопки, логи и ссылки ручного поиска по
+  ФИО — `/api/name?...&lang=en`). Новая вкладка **ПОИСК / SEARCH**: карточки
+  результатов со score, полосой релевантности, подсветкой совпадений, тегами
+  идентификаторов, объяснением `поле: качество`, источником и номером строки,
+  кнопками «Разобрать» (строит граф) и «Копия», фильтрами по источникам,
+  «только полные совпадения», экспортом JSON, копированием селекторов и
+  чипами примеров. Enter в строке запроса запускает поиск; `name:`/`фио:` в
+  строке — сразу вкладку ФИО. Те же результаты подсвечиваются на графе и в
+  таймлайне.
+
 ## Сборка
 
 ```bash
@@ -275,8 +333,10 @@ sablegrit --db leaks.db ingest ./dumps --source coleak2024
 sablegrit --db leaks.db lookup email:alice@example.com
 sablegrit --db leaks.db lookup phone:+79990001122 --json
 
-# полнотекст
+# сильный поиск: слова по И, префиксы, транслит, телефоны, фильтры key:value
 sablegrit --db leaks.db search "bobby"
+sablegrit --db leaks.db search "Боб Иванов" --json
+sablegrit --db leaks.db search "email:bob@test.ru" --source demo
 
 # свои базы: что загружено / поиск только по одной / удалить из индекса
 sablegrit --db leaks.db sources
@@ -334,6 +394,11 @@ sablegrit engines photo.jpg --upload        # ОПТ-ИН: отправляет 
 sablegrit tg durov --posts 10
 sablegrit tg https://t.me/s/somechannel
 
+# фото и соцсети по ФИО: локальный индекс + публичные профили + ссылки
+sablegrit --db leaks.db name "Иван Петров"
+sablegrit --db leaks.db name "Ivan Petrov" --city Москва --offline
+sablegrit --db leaks.db name "Иван Петров" --json
+
 # плагины
 sablegrit plugin list
 sablegrit plugin run crtsh example.com
@@ -350,9 +415,11 @@ sablegrit --db leaks.db serve --port 6767
 
 ## Dashboard
 
-`http://127.0.0.1:6767` — только loopback. Панели: граф, кластеры,
-таймлайн, SELF (аудит собственной экспозиции + рекомендации), VECTORS
-(telegram + плагины), метаданные (path или drag&drop,
+`http://127.0.0.1:6767` — только loopback. В шапке переключатель языка
+**RU / EN** (запоминается в браузере). Панели: граф, поиск (результаты с
+релевантностью и подсветкой, фильтры, экспорт), кластеры, таймлайн, ФИО (поиск
+фото и соцсетей по имени), SELF (аудит собственной экспозиции + рекомендации),
+VECTORS (telegram + WMN + плагины), WATCH, метаданные (path или drag&drop,
 кнопки HASH / FACE), ingest. API:
 `/api/stats`, `/api/search?q=`, `/api/lookup?sel=`, `/api/resolve?sel=`,
 `/api/verify?sel=`, `/api/dossier?sel=`, `/api/dossier.pdf?sel=&theme=`,
@@ -363,7 +430,7 @@ sablegrit --db leaks.db serve --port 6767
 `/api/face?path=&match_dir=&model=`, `/api/evidence?dir=`,
 `/api/evidence.pdf?dir=&theme=`, `/api/misp?sel=`, `POST /api/ingest`,
 `POST /api/upload?name=&source=`, `GET /api/uploads`, `DELETE /api/source?name=`,
-`/api/search?q=&source=`.
+`/api/search?q=&source=`, `/api/name?q=&city=&offline=1`.
 
 ## Селекторы
 
@@ -383,7 +450,9 @@ src/
   crawl.rs     безопасный fetch + robots + wayback
   engines.rs   aHash/dHash, локальный матчинг, reverse-search ссылки
   wmn.rs       WhatsMyName: массовая проверка присутствия + save в индекс
-  mcp.rs       MCP-сервер: stdio + POST /mcp, 14 read-only tools
+  namefind.rs  поиск по ФИО: индекс, транслит, профили, фото-кандидаты
+  search.rs    сильный поиск: токены, префиксы, транслит, телефоны, fuzzy, facets
+  mcp.rs       MCP-сервер: stdio + POST /mcp, 15 read-only tools
   watch.rs     watchlist и алерты по изменениям индекса
   tui.rs       терминальный дашборд (ratatui)
   telegram.rs  публичный t.me профиль/канал

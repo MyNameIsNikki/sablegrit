@@ -45,7 +45,7 @@ shape as Claude Desktop.
 
 | Surface | Names |
 |---|---|
-| Tools | `sablegrit_stats`, `sablegrit_search`, `sablegrit_lookup`, `sablegrit_resolve`, `sablegrit_verify`, `sablegrit_dossier`, `sablegrit_wmn`, `sablegrit_telegram`, `sablegrit_meta`, `sablegrit_crawl`, `sablegrit_wayback`, `sablegrit_plugin`, `sablegrit_watch_list`, `sablegrit_alerts` |
+| Tools | `sablegrit_stats`, `sablegrit_search`, `sablegrit_lookup`, `sablegrit_resolve`, `sablegrit_verify`, `sablegrit_dossier`, `sablegrit_name`, `sablegrit_wmn`, `sablegrit_telegram`, `sablegrit_meta`, `sablegrit_crawl`, `sablegrit_wayback`, `sablegrit_plugin`, `sablegrit_watch_list`, `sablegrit_alerts` |
 | Resources | `sablegrit://stats`, `/sources`, `/watchlist`, `/alerts` |
 | Templates | `sablegrit://dossier/{selector}`, `/graph/`, `/verify/`, `/stix/`, `/misp/` |
 | Prompts | `contradiction_review`, `dossier_sanity`, `identity_hypothesis` |
@@ -53,6 +53,11 @@ shape as Claude Desktop.
 
 Selectors need a prefix: `email:`, `phone:`, `username:`, `hash:`.
 Percent-encode the selector inside a template URI: `username%3Abobby`.
+
+`sablegrit_search` accepts a smart query (`query`, optional `limit`, `source`):
+multi-word AND, prefixes, RU↔EN transliteration, phone digits, typos and
+`field:value` filters; it returns ranked `records` with `score`, `complete`,
+`matched_fields`, `matches`, plus `total`, `fuzzy`, `name_like` and `facets`.
 
 ## Safety
 

@@ -9,10 +9,12 @@ mod mcp;
 mod meta;
 mod misp;
 mod models;
+mod namefind;
 mod pdf;
 mod plugins;
 mod report;
 mod resolve;
+mod search;
 mod store;
 mod telegram;
 mod tui;
@@ -67,7 +69,8 @@ enum Cmd {
         json: bool,
     },
 
-    /// Full-text search across the local index.
+    /// Smart search across the local index: multi-token, prefix, key:value
+    /// filters, translit, phone digits, typo fallback, relevance ranking.
     Search {
         query: String,
         #[arg(long, default_value_t = 20)]
@@ -75,6 +78,9 @@ enum Cmd {
         /// Restrict to one ingested source (database).
         #[arg(long)]
         source: Option<String>,
+        /// Print raw JSON with scores and matched fields.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Index statistics.
@@ -166,6 +172,37 @@ enum Cmd {
         /// Upload to Yandex Images (leaves this machine — explicit opt-in).
         #[arg(long)]
         upload: bool,
+    },
+
+    /// Find photos and social profiles by full name (ФИО): local index + public profiles.
+    Name {
+        /// Full name, e.g. "Иван Петров" (tokens may be given separately).
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// Optional city: added to search links.
+        #[arg(long)]
+        city: Option<String>,
+        /// Local index and search links only — do not touch the network.
+        #[arg(long)]
+        offline: bool,
+        /// Weak-signal second pass in WMN.
+        #[arg(long)]
+        deep: bool,
+        /// Sites checked per username (0 = all ~690).
+        #[arg(long, default_value_t = 150)]
+        limit_sites: usize,
+        /// Max candidate usernames probed online.
+        #[arg(long, default_value_t = 5)]
+        max_usernames: usize,
+        /// Per-request timeout in seconds.
+        #[arg(long, default_value_t = 8)]
+        timeout: u64,
+        /// Outbound proxy for probes: http://host:port or socks5h://127.0.0.1:9050 (Tor).
+        #[arg(long)]
+        proxy: Option<String>,
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Public telegram profile / channel preview from t.me.
@@ -462,16 +499,46 @@ fn main() -> Result<()> {
             }
         }
 
-        Cmd::Search { query, limit, source } => {
-            let recs = store.search_in(&query, limit, source.as_deref())?;
-            println!("[=] найдено: {}", recs.len());
-            for r in &recs {
+        Cmd::Search {
+            query,
+            limit,
+            source,
+            json,
+        } => {
+            let res = store.smart_search(&query, limit, source.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
                 println!(
-                    "  [{}:{}] {}",
-                    r.source.clone().unwrap_or_default(),
-                    r.line_no,
-                    truncate(&r.raw, 160)
+                    "[=] найдено: {} · показано {} · {} ms{}",
+                    res.total,
+                    res.returned,
+                    res.took_ms,
+                    if res.fuzzy { " · нечёткий поиск" } else { "" }
                 );
+                for t in &res.terms {
+                    let field = t.field.as_deref().unwrap_or("*");
+                    println!("[=] термин '{}' ({}) варианты: {}", t.raw, field, t.variants.join(", "));
+                }
+                for h in &res.hits {
+                    let r = &h.record;
+                    let why: Vec<String> = h
+                        .matches
+                        .iter()
+                        .map(|m| format!("{}={}({})", m.field, m.quality, m.via))
+                        .collect();
+                    println!(
+                        "  [{:.1}] [{}:{}] {}",
+                        h.score,
+                        r.source.clone().unwrap_or_default(),
+                        r.line_no,
+                        truncate(&r.raw, 160)
+                    );
+                    println!("        {}", why.join(" · "));
+                }
+                if res.name_like {
+                    println!("[i] похоже на ФИО — попробуй: sablegrit name \"{}\"", res.query);
+                }
             }
         }
 
@@ -762,6 +829,126 @@ fn main() -> Result<()> {
                 v["upload"] = engines::yandex_upload(&image)?;
             }
             println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+
+        Cmd::Name {
+            query,
+            city,
+            offline,
+            deep,
+            limit_sites,
+            max_usernames,
+            timeout,
+            proxy,
+            json,
+        } => {
+            let name = query.join(" ");
+            let opts = namefind::NameOpts {
+                city,
+                online: !offline,
+                deep,
+                limit_sites,
+                max_usernames,
+                timeout,
+                proxy,
+                lang: None,
+            };
+            let v = namefind::find(&store, &name, &opts)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!(
+                    "[=] имя: {} · translit: {}",
+                    v["query"].as_str().unwrap_or(&name),
+                    v["translit"].as_str().unwrap_or("")
+                );
+                let loc = &v["local"];
+                println!(
+                    "[=] локальный индекс: {} записей · источников {}",
+                    loc["records_count"],
+                    loc["sources"].as_object().map(|m| m.len()).unwrap_or(0)
+                );
+                for key in ["usernames", "emails", "phones", "hashes"] {
+                    if let Some(arr) = loc[key].as_array().filter(|a| !a.is_empty()) {
+                        let vals: Vec<String> = arr
+                            .iter()
+                            .take(8)
+                            .map(|x| x.as_str().unwrap_or("").to_string())
+                            .collect();
+                        println!("[=] {:<9} {}", key, vals.join(", "));
+                    }
+                }
+                if let Some(cs) = v["clusters"].as_array() {
+                    for c in cs.iter().take(8) {
+                        println!(
+                            "[+] кластер {:<24} {} · score {:.2} · записей {} · источников {}",
+                            c["key"].as_str().unwrap_or("?"),
+                            c["confidence"].as_str().unwrap_or("?"),
+                            c["score"].as_f64().unwrap_or(0.0),
+                            c["records"],
+                            c["sources"].as_array().map(|a| a.len()).unwrap_or(0)
+                        );
+                    }
+                }
+                for p in v["profiles"].as_array().cloned().unwrap_or_default() {
+                    let user = p["username"].as_str().unwrap_or("?");
+                    let via = p["via"].as_str().unwrap_or("");
+                    let tg = &p["telegram"];
+                    let tg_line = if tg.is_object() {
+                        format!(
+                            " · t.me: {} ({}){}",
+                            tg["title"].as_str().unwrap_or("?"),
+                            tg["extra"].as_str().unwrap_or("-"),
+                            if tg["photo"].as_str().is_some_and(|x| !x.is_empty()) {
+                                " · есть фото"
+                            } else {
+                                ""
+                            }
+                        )
+                    } else {
+                        String::new()
+                    };
+                    println!("[=] @{user} ({via}){tg_line}");
+                    let w = &p["wmn"];
+                    if let Some(err) = w["error"].as_str() {
+                        println!("    wmn: ошибка — {err}");
+                    } else {
+                        println!(
+                            "    wmn: найдено {} из {} (неясно {}, ошибок {})",
+                            w["found_count"], w["checked"], w["inconclusive"], w["errors"]
+                        );
+                        for f in w["found"].as_array().cloned().unwrap_or_default().iter().take(20) {
+                            println!(
+                                "    [+] {:<20} {}",
+                                f["name"].as_str().unwrap_or("?"),
+                                f["url"].as_str().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+                if let Some(photos) = v["photos"].as_array() {
+                    if !photos.is_empty() {
+                        println!("[+] фото-кандидаты (проверять глазами):");
+                        for ph in photos {
+                            println!(
+                                "    {} · {} · {}",
+                                ph["source"].as_str().unwrap_or("?"),
+                                ph["title"].as_str().unwrap_or(""),
+                                ph["url"].as_str().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+                if let Some(links) = v["links"].as_array() {
+                    println!("[=] ссылки для ручного поиска по ФИО:");
+                    for l in links {
+                        println!("    {:<32} {}", l["label"].as_str().unwrap_or(""), l["url"].as_str().unwrap_or(""));
+                    }
+                }
+                for n in v["notes"].as_array().cloned().unwrap_or_default() {
+                    println!("[!] {}", n.as_str().unwrap_or(""));
+                }
+            }
         }
 
         Cmd::Tg { target, posts } => {

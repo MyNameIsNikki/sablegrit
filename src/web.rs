@@ -22,7 +22,7 @@ use tokio::io::AsyncWriteExt;
 use crate::crawl::{self, CrawlConfig};
 use crate::models::Kind;
 use crate::store::Store;
-use crate::{audit, consent, engines, evidence, face, ingest, mcp, meta, misp, pdf, plugins, report, resolve, telegram, verify, watch, wmn};
+use crate::{audit, consent, engines, evidence, face, ingest, mcp, meta, misp, namefind, pdf, plugins, report, resolve, telegram, verify, watch, wmn};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -203,6 +203,7 @@ pub fn run(store: Store, db_path: PathBuf, host: String, port: u16) -> Result<()
         .route("/api/stix", get(stix_bundle))
         .route("/api/misp", get(misp_event))
         .route("/api/wmn", get(wmn_scan))
+.route("/api/name", get(name_find))
         .route("/api/audit", get(self_audit))
         .route("/api/consent", get(consent_status))
         .route("/api/subjects", get(subject_list))
@@ -267,8 +268,8 @@ async fn sources(State(state): State<AppState>) -> ApiResult {
 async fn search(State(state): State<AppState>, Query(q): Query<SearchQ>) -> ApiResult {
     let v = (|| -> Result<Value> {
         let store = lock(&state)?;
-        let limit = q.limit.unwrap_or(100).min(1000);
-        Ok(json!(store.search_in(&q.q, limit, q.source.as_deref())?))
+        let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+        Ok(json!(store.smart_search(&q.q, limit, q.source.as_deref())?))
     })()?;
     Ok(Json(v))
 }
@@ -500,6 +501,47 @@ async fn wmn_scan(State(state): State<AppState>, Query(q): Query<WmnQ>) -> ApiRe
         out["saved"] = json!(saved);
         return Ok(Json(out));
     }
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct NameQ {
+    q: String,
+    #[serde(default)]
+    city: Option<String>,
+    #[serde(default)]
+    offline: Option<u8>,
+    #[serde(default)]
+    deep: Option<u8>,
+    #[serde(default)]
+    limit_sites: Option<usize>,
+    #[serde(default)]
+    max_usernames: Option<usize>,
+    #[serde(default)]
+    timeout: Option<u64>,
+    #[serde(default)]
+    lang: Option<String>,
+}
+
+async fn name_find(State(state): State<AppState>, Query(q): Query<NameQ>) -> ApiResult {
+    let store = state.db.clone();
+    let opts = namefind::NameOpts {
+        city: q.city.clone(),
+        online: q.offline.unwrap_or(0) != 1,
+        deep: q.deep.unwrap_or(0) == 1,
+        limit_sites: q.limit_sites.unwrap_or(150),
+        max_usernames: q.max_usernames.unwrap_or(5),
+        timeout: q.timeout.unwrap_or(8),
+        proxy: None,
+        lang: q.lang.clone(),
+    };
+    let query = q.q.clone();
+    let v = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let guard = store.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        namefind::find(&guard, &query, &opts)
+    })
+    .await
+    .map_err(|e| ApiError::bad(format!("task: {e}")))??;
     Ok(Json(v))
 }
 

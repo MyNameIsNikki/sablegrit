@@ -20,6 +20,13 @@ no accounts, no API keys, no telemetry.
   username and password hash.
 - **Resolve** records into identity clusters with weighted scores, Admiralty
   grades, a node/edge graph and a timeline.
+- **Smart search** — multi-token AND across every field, prefix and substring
+  matching, Cyrillic↔Latin transliteration, phone digits regardless of
+  `+7`/`8`/spaces, hash prefixes, `email:`/`phone:`/`username:`/`name:`/
+  `hash:`/`address:`/`ip:`/`source:`/`raw:` filters, single-typo fallback,
+  relevance scores with match explanations and facets (`search "…" --json`,
+  `GET /api/search`); the dashboard has a full results view with highlighting,
+  source filters and JSON export, plus a RU/EN language switch.
 - **Verify** every claim against independent sources: provenance, confidence,
   explicit contradictions (conflicting names, phones, emails) instead of a
   silent merge.
@@ -30,10 +37,15 @@ no accounts, no API keys, no telemetry.
 - **Passive network** — safe same-origin crawl (deny-list, robots.txt, no
   execution, no downloads), Wayback CDX, public `t.me` profiles, read-only
   plugins (crt.sh, DNS, GitHub, HIBP, dorks), WhatsMyName presence checks.
+- **Find by full name (ФИО)** — matches the local index in Cyrillic and Latin
+  transliteration, links identifiers into clusters, then probes public
+  profiles (WhatsMyName, `t.me` previews, GitHub people search) for avatar
+  photo candidates, `og:image` photos and ready-made search links (Yandex,
+  Google, VK, OK.ru, etc.); `--offline` for index-only.
 - **Accountability built in** — legal-basis registry with `--strict` gate,
   evidence chain with hashes (`evidence init/add/verify`), self-exposure
   audit, STIX 2.1 and MISP 2.4 export.
-- **MCP server** — 14 read-only tools, 5 resource templates, 3 review prompts;
+- **MCP server** — 15 read-only tools, 5 resource templates, 3 review prompts;
   stdio or `POST /mcp`, plus a phosphor-green local dashboard on
   `127.0.0.1:6767` and a TUI with watchlist alerts.
 
@@ -79,8 +91,10 @@ Claude Desktop, VS Code and Cursor configs: [docs/MCP.md](docs/MCP.md).
 ```sh
 sablegrit --db leaks.db ingest ./dumps --source coleak2024
 sablegrit --db leaks.db lookup email:alice@example.com
+sablegrit --db leaks.db search "Боб Иванов" --json
 sablegrit --db leaks.db resolve username:bobby --hops 2
 sablegrit --db leaks.db dossier username:bobby --pdf --out bobby.pdf
+sablegrit --db leaks.db name "Иван Петров" --city Москва
 sablegrit --db leaks.db serve --port 6767
 ```
 

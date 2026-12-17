@@ -100,13 +100,45 @@ impl Store {
         )?;
 
         // FTS5 availability depends on the bundled SQLite build. Probe once.
-        let fts = conn
+        // The schema covers every identifier field; an older 4-column table
+        // (raw, email, username, name) is rebuilt and repopulated in place.
+        let fts_ok = conn
             .execute_batch(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
-                     raw, email, username, name, tokenize='unicode61'
+                     raw, email, username, name, phone, password_hash, address, ip, source,
+                     tokenize='unicode61'
                  );",
             )
             .is_ok();
+        let fts = if fts_ok {
+            let has_source: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('records_fts') WHERE name = 'source'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if has_source == 0 {
+                conn.execute_batch(
+                    "DROP TABLE IF EXISTS records_fts;
+                     CREATE VIRTUAL TABLE records_fts USING fts5(
+                         raw, email, username, name, phone, password_hash, address, ip, source,
+                         tokenize='unicode61'
+                     );
+                     INSERT INTO records_fts
+                         (rowid, raw, email, username, name, phone, password_hash, address, ip, source)
+                     SELECT id, COALESCE(raw,''), COALESCE(email,''), COALESCE(username,''),
+                            COALESCE(name,''), COALESCE(phone,''), COALESCE(password_hash,''),
+                            COALESCE(address,''), COALESCE(ip,''), COALESCE(source,'')
+                     FROM records;",
+                )
+                .is_ok()
+            } else {
+                true
+            }
+        } else {
+            false
+        };
 
         Ok(Self { conn, fts })
     }
@@ -136,8 +168,9 @@ impl Store {
             )?;
             let mut fstmt = if self.fts {
                 Some(tx.prepare(
-                    "INSERT INTO records_fts(rowid, raw, email, username, name)
-                     VALUES (?1,?2,?3,?4,?5)",
+                    "INSERT INTO records_fts
+                       (rowid, raw, email, username, name, phone, password_hash, address, ip, source)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                 )?)
             } else {
                 None
@@ -163,7 +196,12 @@ impl Store {
                         r.raw,
                         r.email.unwrap_or_default(),
                         r.username.unwrap_or_default(),
-                        r.name.unwrap_or_default()
+                        r.name.unwrap_or_default(),
+                        r.phone.as_deref().unwrap_or(""),
+                        r.password_hash.as_deref().unwrap_or(""),
+                        r.address.as_deref().unwrap_or(""),
+                        r.ip.as_deref().unwrap_or(""),
+                        r.source.as_deref().unwrap_or("")
                     ])?;
                 }
                 n += 1;
@@ -208,36 +246,21 @@ impl Store {
         self.search_in(query, limit, None)
     }
 
-    /// Full-text search, optionally restricted to one ingested source.
+    /// Search, optionally restricted to one ingested source. Strong ranking via
+    /// `search::smart_search` (FTS prefix + LIKE + translit + phone digits).
     pub fn search_in(&self, query: &str, limit: usize, source: Option<&str>) -> Result<Vec<Record>> {
-        let mut out = Vec::new();
-        if self.fts {
-            // Wrap the whole query as an FTS5 phrase to defang operators.
-            let phrase = format!("\"{}\"", query.replace('"', " "));
-            let mut stmt = self.conn.prepare(
-                "SELECT r.email,r.phone,r.username,r.password_hash,r.name,r.address,
-                        r.ip,r.source,r.line_no,r.raw
-                 FROM records_fts JOIN records r ON r.id = records_fts.rowid
-                 WHERE records_fts MATCH ?1 AND (?3 IS NULL OR r.source = ?3)
-                 ORDER BY rank LIMIT ?2",
-            )?;
-            let rows =
-                stmt.query_map(params![phrase, limit as i64, source], Self::row_to_record)?;
-            for r in rows {
-                out.push(r?);
-            }
-        } else {
-            let like = format!("%{}%", query);
-            let mut stmt = self.conn.prepare(
-                "SELECT email,phone,username,password_hash,name,address,ip,source,line_no,raw
-                 FROM records WHERE raw LIKE ?1 AND (?3 IS NULL OR source = ?3) LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![like, limit as i64, source], Self::row_to_record)?;
-            for r in rows {
-                out.push(r?);
-            }
-        }
-        Ok(out)
+        let res = crate::search::smart_search(self, query, limit, source)?;
+        Ok(res.hits.into_iter().map(|h| h.record).collect())
+    }
+
+    /// Full structured search result with scores, match explanations and facets.
+    pub fn smart_search(
+        &self,
+        query: &str,
+        limit: usize,
+        source: Option<&str>,
+    ) -> Result<crate::search::SearchResult> {
+        crate::search::smart_search(self, query, limit, source)
     }
 
     pub fn total(&self) -> Result<i64> {

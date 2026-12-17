@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use crate::store::Store;
 use crate::{
-    crawl, meta, misp, plugins, report, resolve, telegram, verify, watch, wmn,
+    crawl, meta, misp, namefind, plugins, report, resolve, telegram, verify, watch, wmn,
 };
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -174,7 +174,7 @@ pub fn tool_defs() -> Value {
         ),
         tool(
             "sablegrit_search",
-            "Full-text search across ingested dump records (FTS5, falling back to LIKE). Returns matching rows with source label, line number and a one-line summary. Use it for fragments such as a surname, domain or partial handle; use sablegrit_lookup when you already hold a complete email, phone, username or hash.",
+            "Smart local search over ingested dump records: multi-token AND, prefix and substring matching, Cyrillic↔Latin transliteration, phone-digit normalization, typo fallback, key:value filters (email:, phone:, username:, name:, source:, address:, ip:, hash:), relevance scores, match explanations and facets. Returns ranked records with source label, line number, summary, score, matched fields and per-term match info. Fragments like a surname, domain or partial handle work; use sablegrit_lookup when you already hold a complete email, phone, username or hash.",
             json!({
                 "query": { "type": "string", "description": "Words or fragment to match, e.g. bobby or gmail.com" },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
@@ -223,6 +223,20 @@ pub fn tool_defs() -> Value {
                 "deep": { "type": "boolean", "description": "Second pass on uri_pretty; hits are weak signals" }
             }),
             json!(["username"])
+        ),
+        tool(
+            "sablegrit_name",
+            "Find a person's photo candidates and social profiles from a full name (ФИО). Matches the local index in Cyrillic and Latin transliteration, links identifiers into clusters, then (online) checks discovered usernames on WhatsApp/WhatsMyName, public t.me previews for avatar photos and GitHub people search. Returns local records, clusters, profiles, photo URLs, and ready-made search links. Every candidate is a lead that must be confirmed by eye; offline mode skips the network.",
+            json!({
+                "name": { "type": "string", "description": "Full name, e.g. 'Иван Петров' or 'Ivan Petrov'" },
+                "city": { "type": "string", "description": "Optional city for search links" },
+                "offline": { "type": "boolean", "description": "true = local index and links only, no network calls", "default": false },
+                "deep": { "type": "boolean", "description": "WMN weak-signal second pass", "default": false },
+                "limit_sites": { "type": "integer", "minimum": 0, "maximum": 700, "default": 150 },
+                "max_usernames": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 },
+                "timeout": { "type": "integer", "minimum": 3, "maximum": 30, "default": 8 }
+            }),
+            json!(["name"])
         ),
         tool(
             "sablegrit_telegram",
@@ -300,23 +314,33 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
             let query = arg_str(args, "query").unwrap_or_default();
             let limit = arg_usize(args, "limit").unwrap_or(20).clamp(1, 100);
             let source = arg_str(args, "source");
-            let records: Vec<_> = store
-                .search(query, limit)?
-                .into_iter()
-                .filter(|r| source.is_none_or(|s| r.source.as_deref() == Some(s)))
-                .collect();
-            let rows: Vec<Value> = records
+            let res = store.smart_search(query, limit, source)?;
+            let rows: Vec<Value> = res
+                .hits
                 .iter()
-                .map(|r| {
+                .map(|h| {
+                    let r = &h.record;
                     json!({
                         "source": r.source,
                         "line_no": r.line_no,
                         "summary": crate::models::summarize(r),
                         "raw": r.raw.chars().take(240).collect::<String>(),
+                        "score": h.score,
+                        "complete": h.complete,
+                        "matched_fields": h.matched_fields,
+                        "matches": h.matches,
                     })
                 })
                 .collect();
-            Ok(json_text(&json!({ "query": query, "hits": rows.len(), "records": rows })))
+            Ok(json_text(&json!({
+                "query": res.query,
+                "terms": res.terms,
+                "total": res.total,
+                "fuzzy": res.fuzzy,
+                "name_like": res.name_like,
+                "facets": res.facets,
+                "records": rows
+            })))
         }
         "sablegrit_lookup" => {
             let selector = arg_str(args, "selector").unwrap_or_default();
@@ -399,6 +423,21 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
                 "weak": weak,
                 "note": v["note"],
             })))
+        }
+        "sablegrit_name" => {
+            let name = arg_str(args, "name").unwrap_or_default();
+            let opts = namefind::NameOpts {
+                city: arg_str(args, "city").map(|s| s.to_string()),
+                online: !arg_bool(args, "offline"),
+                deep: arg_bool(args, "deep"),
+                limit_sites: arg_usize(args, "limit_sites").unwrap_or(150),
+                max_usernames: arg_usize(args, "max_usernames").unwrap_or(5).clamp(1, 20),
+                timeout: arg_usize(args, "timeout").unwrap_or(8) as u64,
+                proxy: None,
+                lang: arg_str(args, "lang").map(|s| s.to_string()),
+            };
+            let v = namefind::find(store, name, &opts)?;
+            Ok(json_text(&v))
         }
         "sablegrit_telegram" => {
             let target = arg_str(args, "target").unwrap_or_default();
