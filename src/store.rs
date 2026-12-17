@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection};
 use std::path::Path;
 
@@ -37,6 +38,19 @@ impl Store {
             .with_context(|| format!("opening database {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+
+        // SQLite's built-in lower() folds ASCII only, so Cyrillic uppercase
+        // would not match lowercase LIKE patterns. Register a Unicode-aware
+        // replacement used by the substring search path.
+        conn.create_scalar_function(
+            "sg_lower",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let v: Option<String> = ctx.get(0)?;
+                Ok(v.unwrap_or_default().to_lowercase())
+            },
+        )?;
 
         conn.execute_batch(
             r#"

@@ -408,6 +408,16 @@ fn make_term(raw_token: &str) -> Option<Term> {
                     push_variant(&mut term.variants, &mut seen, cyr, VariantKind::Translit, 0.86);
                 }
             }
+            // е and ё are interchangeable in Russian search: "елкина" must
+            // find "Ёлкина" and vice versa, in both FTS and scoring.
+            if term.kind == "text" {
+                if value.contains('ё') {
+                    push_variant(&mut term.variants, &mut seen, value.replace('ё', "е"), VariantKind::Translit, 0.97);
+                }
+                if value.contains('е') {
+                    push_variant(&mut term.variants, &mut seen, value.replace('е', "ё"), VariantKind::Translit, 0.97);
+                }
+            }
         }
     }
     Some(term)
@@ -603,7 +613,7 @@ fn term_like_clause(t: &Term, params: &mut Vec<String>) -> String {
                         }
                     }
                     params.push(pat.clone());
-                    ors.push(format!("lower(COALESCE(phone,'')) LIKE ?{} ESCAPE '\\'", params.len()));
+                    ors.push(format!("sg_lower(COALESCE(phone,'')) LIKE ?{} ESCAPE '\\'", params.len()));
                 }
                 _ => {
                     // phone columns never hold non-phone text useful for text terms
@@ -612,7 +622,7 @@ fn term_like_clause(t: &Term, params: &mut Vec<String>) -> String {
                     }
                     params.push(pat.clone());
                     ors.push(format!(
-                        "lower(COALESCE({},'')) LIKE ?{} ESCAPE '\\'",
+                        "sg_lower(COALESCE({},'')) LIKE ?{} ESCAPE '\\'",
                         f.name(),
                         params.len()
                     ));
@@ -1133,6 +1143,87 @@ mod tests {
         assert_eq!(text_quality("bobby", "bob").unwrap().1, "prefix");
         assert_eq!(text_quality("bob@test.ru", "test.ru").unwrap().1, "substring");
         assert!(text_quality("alice", "bob").is_none());
+    }
+
+    #[test]
+    fn yo_variants_cover_both_directions() {
+        let t = parse_terms("елкина");
+        assert!(t[0].variants.iter().any(|v| v.text == "ёлкина"));
+        let t = parse_terms("Ёлкина");
+        assert!(t[0].variants.iter().any(|v| v.text == "елкина"));
+    }
+
+    fn temp_store(tag: &str) -> (Store, std::path::PathBuf) {
+        let mut p = std::env::temp_dir();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        p.push(format!("sablegrit-search-{tag}-{}-{nanos}.db", std::process::id()));
+        let store = Store::open(&p).unwrap();
+        (store, p)
+    }
+
+    #[test]
+    fn cyrillic_case_and_yo_match() {
+        let (mut store, path) = temp_store("cyr");
+        store
+            .insert_many(
+                vec![
+                    Record {
+                        email: Some("ivan.petrov@mail.ru".into()),
+                        username: Some("ivanpetrov".into()),
+                        name: Some("Иван ПЕТРОВ".into()),
+                        address: Some("Москва, ул. Ленина".into()),
+                        source: Some("cyr".into()),
+                        line_no: 1,
+                        raw: "ivan.petrov@mail.ru;Иван ПЕТРОВ;Москва".into(),
+                        ..Default::default()
+                    },
+                    Record {
+                        email: Some("elena@mail.ru".into()),
+                        username: Some("elenas".into()),
+                        name: Some("Елена Ёлкина".into()),
+                        address: Some("Санкт-Петербург".into()),
+                        source: Some("cyr".into()),
+                        line_no: 2,
+                        raw: "elena@mail.ru;Елена Ёлкина;Санкт-Петербург".into(),
+                        ..Default::default()
+                    },
+                ]
+                .into_iter(),
+            )
+            .unwrap();
+
+        // Case-insensitive Cyrillic in any case combination.
+        for q in ["иван", "ИВАН", "Иван", "иВаН", "петров", "ПЕТРОВ"] {
+            let r = smart_search(&store, q, 10, None).unwrap();
+            assert!(r.total >= 1, "no hits for {q}");
+            assert_eq!(r.hits[0].record.username.as_deref(), Some("ivanpetrov"), "{q}");
+            assert!(r.hits[0].complete, "{q}");
+        }
+        // Cyrillic substring inside an uppercase word (LIKE path) must fold case.
+        let r = smart_search(&store, "ЕТРОВ", 10, None).unwrap();
+        assert!(r.total >= 1);
+        assert_eq!(r.hits[0].record.username.as_deref(), Some("ivanpetrov"));
+        let r = smart_search(&store, "москва", 10, None).unwrap();
+        assert_eq!(r.hits[0].record.username.as_deref(), Some("ivanpetrov"));
+        let r = smart_search(&store, "МОСКВА", 10, None).unwrap();
+        assert_eq!(r.hits[0].record.username.as_deref(), Some("ivanpetrov"));
+
+        // е and ё are equivalent in both directions, without low-score fuzzy.
+        for q in ["елкина", "ЕЛКИНА", "ёлкина", "Ёлкина"] {
+            let r = smart_search(&store, q, 10, None).unwrap();
+            assert_eq!(r.hits[0].record.username.as_deref(), Some("elenas"), "{q}");
+            assert!(r.hits[0].complete, "{q}");
+            assert!(!r.fuzzy, "{q}");
+            assert!(r.hits[0].score > 60.0, "{q}: {}", r.hits[0].score);
+        }
+
+        drop(store);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{}", path.display(), ext));
+        }
     }
 
     #[test]
