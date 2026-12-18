@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::models::Record;
 
@@ -30,6 +30,7 @@ impl Subject {
 pub struct Store {
     conn: Connection,
     fts: bool,
+    path: PathBuf,
 }
 
 impl Store {
@@ -154,7 +155,16 @@ impl Store {
             false
         };
 
-        Ok(Self { conn, fts })
+        Ok(Self {
+            conn,
+            fts,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// Path this store was opened from (used to place sibling files like web.db).
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn has_fts(&self) -> bool {

@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use crate::store::Store;
 use crate::{
-    crawl, meta, misp, namefind, plugins, report, resolve, telegram, verify, watch, wmn,
+    crawl, meta, misp, namefind, netplan, netsearch, plugins, report, resolve, telegram, verify,
+    watch, webindex, wmn,
 };
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -239,6 +240,26 @@ pub fn tool_defs() -> Value {
             json!(["name"])
         ),
         tool(
+            "sablegrit_web",
+            "Open-web discovery for a person selector: federated meta-search across keyless public sources (DuckDuckGo HTML, Wikipedia, Hacker News, GitHub users, Bluesky, Mastodon, Wayback CDX, crt.sh; plus SearXNG/Brave/Google CSE when configured), with a typed query planner, RRF fusion, cross-source dedupe, match tiers T0-T3, and verification of top results in downloaded page text. Accepts typed prefixes (email:, phone:, username:, name:/фио:, hash:, domain:, site:, url:, web:). Returns plan, ranked hits with explanations/contexts, facets, pivots for the next hop and connector statuses. Never uploads local dumps; public GET only; no CAPTCHA bypass. T0/T1 means the selector was confirmed on the fetched page or in a strong profile match; names need at least two signals and are leads, not proof.",
+            json!({
+                "query": { "type": "string", "description": "What to search: email, phone, @username, full name, hash, domain, URL or free text" },
+                "mode": { "type": "string", "enum": ["fast", "balanced", "deep"], "default": "balanced" },
+                "deep": { "type": "boolean", "description": "Shorthand for mode=deep (more variants, dorks and pages)", "default": false },
+                "engines": { "type": "array", "items": { "type": "string" }, "description": "Optional connector ids to restrict to (duckduckgo, searxng, brave, google_cse, wikipedia, hackernews, github, bluesky, mastodon, wayback, crt)" },
+                "since": { "type": "string", "description": "Lower date bound, e.g. 2020 or 2020-06-01" },
+                "lang": { "type": "string", "description": "Language hint, ru/en/..." },
+                "region": { "type": "string", "description": "Region hint for DuckDuckGo, e.g. ru-ru or us-en" },
+                "city": { "type": "string", "description": "Optional city for name queries and match context" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+                "fetch": { "type": "integer", "minimum": 0, "maximum": 20, "description": "Top pages to fetch for selector verification (default: mode budget)" },
+                "timeout": { "type": "integer", "minimum": 3, "maximum": 30, "description": "Per-request timeout in seconds" },
+                "max_seconds": { "type": "integer", "minimum": 5, "maximum": 180, "description": "Whole-search time budget" },
+                "save": { "type": "boolean", "description": "Persist the run, hits, fetched snapshots and entities into web.db next to the local index", "default": false }
+            }),
+            json!(["query"])
+        ),
+        tool(
             "sablegrit_telegram",
             "Fetch a public t.me profile (title, bio, subscriber count, photo) and recent posts with dates and view counts. Accepts @username, a bare username, or t.me links. Public pages only; private channels and invite links are rejected.",
             json!({
@@ -437,6 +458,35 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
                 lang: arg_str(args, "lang").map(|s| s.to_string()),
             };
             let v = namefind::find(store, name, &opts)?;
+            Ok(json_text(&v))
+        }
+        "sablegrit_web" => {
+            let query = arg_str(args, "query").unwrap_or_default();
+            let mut engines = split_list(args, "engines");
+            for e in &mut engines {
+                *e = e.to_ascii_lowercase();
+            }
+            let mode = arg_str(args, "mode").unwrap_or("balanced").to_string();
+            let opts = netplan::SearchOpts {
+                mode,
+                deep: arg_bool(args, "deep"),
+                engines,
+                since: arg_str(args, "since").map(|s| s.to_string()),
+                lang: arg_str(args, "lang").map(|s| s.to_string()),
+                region: arg_str(args, "region").map(|s| s.to_string()),
+                limit: arg_usize(args, "limit").unwrap_or(20).clamp(1, 100),
+                city: arg_str(args, "city").map(|s| s.to_string()),
+                fetch: arg_usize(args, "fetch"),
+                timeout: arg_usize(args, "timeout").map(|n| n as u64),
+                max_seconds: arg_usize(args, "max_seconds").map(|n| n as u64),
+                proxy: None,
+            };
+            let web_db = if arg_bool(args, "save") {
+                Some(webindex::default_path(store.path()))
+            } else {
+                None
+            };
+            let v = netsearch::search(query, &opts, web_db.as_deref())?;
             Ok(json_text(&v))
         }
         "sablegrit_telegram" => {

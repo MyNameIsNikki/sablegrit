@@ -6,7 +6,8 @@
 
 Локальный OSINT-движок: индексируешь собственные слитые дампы, ищешь по ним
 за миллисекунды, тянешь метаданные из медиа, сводишь найденное в досье.
-Всё живёт на твоём диске — ни байта наружу.
+Индекс и всё собранное живут на твоём диске; сетевые модули — только явный
+пассивный публичный GET, содержимое дампов наружу не уходит.
 
 Установка, MCP, dashboard и безопасность — в [английском README](../README.md).
 Ниже — подробное описание волн, сборка, полный список команд и API.
@@ -30,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/instal
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.1.2 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.2.0 mcp
 ```
 
 MCP-сервер подключается одной командой (Claude Code):
@@ -43,7 +44,7 @@ claude mcp add sablegrit -- sablegrit mcp --db "$HOME/sablegrit.db"
 как `io.github.MyNameIsNikki/sablegrit` — без своего бинаря, только Docker:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.1.2 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.2.0 mcp
 ```
 
 Подробности для Claude Desktop, VS Code и Cursor — в [docs/MCP.md](MCP.md).
@@ -268,7 +269,7 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   картинки/люди, Google, Bing, VK, OK.ru, GitHub, tgstat, LinkedIn, X,
   Instagram/TikTok через Bing.
 - `--offline` — только локальный индекс и ссылки, без сети. `--json` — сырой
-  JSON; `sablegrit_name` в MCP (15 tools); `GET /api/name?q=&city=&offline=1&
+  JSON; `sablegrit_name` в MCP (всего 16 tools); `GET /api/name?q=&city=&offline=1&
   deep=1&limit_sites=&max_usernames=&timeout=`; вкладка **ФИО** в дашборде
   (карточки: индекс, идентификаторы, кластеры, фото-кандидаты с миниатюрами,
   профили WMN/t.me, ссылки). В командной строке дашборда `name:` или `фио:`
@@ -311,6 +312,59 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   чипами примеров. Enter в строке запроса запускает поиск; `name:`/`фио:` в
   строке — сразу вкладку ФИО. Те же результаты подсвечиваются на графе и в
   таймлайне.
+
+**Волна 18 — открытый веб-поиск (0.2.0)**
+- **`web`** — федеративный метапоиск по публичным источникам (не «свой индекс
+  всего интернета»): планировщик типизированных запросов (`email:`, `phone:`,
+  `username:`, `name:`/`фио:`, `hash:`, `domain:`/`site:`, `url:`, `web:` или
+  автоопределение по виду строки; `@ник` → username), варианты написания
+  (транслит, форматы телефона, разбивка ФИО), дорки в deep, RRF-слияние и
+  дедупликация по каноническому URL, прозрачные объяснения каждого хита.
+- **Коннекторы без ключей**: DuckDuckGo HTML, Wikipedia, Hacker News (Algolia),
+  GitHub users, Bluesky, Mastodon, Wayback CDX, crt.sh. Опционально по env:
+  SearXNG (`SEARXNG_URL`), Brave (`BRAVE_API_KEY`), Google CSE
+  (`GOOGLE_CSE_KEY` + `GOOGLE_CSE_CX`), GitHub token (`GITHUB_TOKEN`) для
+  повышенной квоты. `GET /api/web/engines` отдаёт каталог, доступность и
+  заметки по настройке.
+- **Уровни совпадений**: T0 — селектор дословно подтверждён в скачанном тексте
+  страницы; T1 — сильный профиль/имя/ник (точный handle в URL, имя в
+  заголовке/сниппете + второе поле); T2 — вероятно; T3 — слабо. Имени нужен
+  второй сигнал; свободный текст никогда не T0/T1.
+- **Проверка страниц**: верхние результаты скачиваются через безопасный
+  `Fetcher` (robots.txt, пауза на хост, лимит байт, только публичные GET, без
+  исполнения и без обхода капчи). Бюджет времени соблюдается: таймауты режутся
+  по остатку, проверка не стартует, если времени не хватает. Капча/бот-чек
+  детектируется честно, и коннектор отключается на этот прогон.
+- **Бюджеты**: fast (2 запроса, 6 req, 2 страницы, 15 с), balanced (6, 18, 5,
+  30 с), deep (8, 40, 4 дорка, 12 страниц, 65 с); `--fetch 0..20`,
+  `--max-seconds 5..180`, `--timeout 3..30`, `--limit 1..100`.
+- **Результат**: `plan` (`kind`, `mode`, `queries`, `dorks`, `selector`,
+  `budget`, `engines`), `hits` (`rank`, `score`, `url`, `canonical_url`,
+  `domain`, `title`, `snippet`, `engines`, `match_info{tier,label,score,
+  verified,in_title,in_snippet,in_text,signals,contexts,fetch_error}`,
+  `also_at`, `published`), `facets`, `pivots` (`kind/value/hint/weight/count/
+  sources`), `connectors` (`status`, `requests`, `hits`, `errors`, `ms`,
+  `note`), `stats` (`raw_hits`, `deduped`, `returned`, `fetched`,
+  `verify_succeeded`, `verify_failed`, `verified_strong`, `elapsed_ms`,
+  `budget_hit`, `deadline_hit`, …), `notice`; при `--save` — `saved`.
+- **`web.db` и `--save`**: отдельная SQLite-база рядом с `--db`:
+  `web_queries`, `connector_runs`, `web_documents`, `web_hits`, `web_entities`
+  и FTS5 `web_fts(title,text,snippet)`. В локальные дампы ничего не пишется,
+  из дампов наружу ничего не отправляется — только введённый селектор.
+- **Поверхности**: CLI `sablegrit web "<запрос>" [--mode fast|balanced|deep]
+  [--deep] [--engines …] [--since …] [--lang …] [--region …] [--limit N]
+  [--city <город>] [--fetch N] [--timeout S] [--max-seconds S] [--proxy <url>]
+  [--save] [--json]`; API `GET /api/web?q=&mode=&deep=&engines=&since=&lang=&
+  region=&limit=&city=&fetch=&timeout=&max_seconds=&proxy=&save=` и
+  `GET /api/web/engines`; MCP `sablegrit_web` (всего 16 tools); вкладка
+  **WEB** в дашборде — чипы коннекторов, примеры, статистика, план запросов,
+  дорки, хиты с tier-бейджем, сигналами, сниппетом и контекстом, ошибки
+  скачивания, пивоты, кнопки LOCAL / ФИО / копировать URL и сохранение в
+  `web.db`; `web:<запрос>` в строке шапки сразу открывает веб-поиск.
+- **Этика и закон**: только публичные GET, без логина, капчи и брутфорса,
+  честный User-Agent, robots.txt и rate limit при проверке страниц; T2/T3 —
+  зацепки для ручной сверки, а не доказательство; основание обработки и
+  соблюдение закона — на пользователе (см. `consent`, `audit`, `evidence`).
 
 ## Сборка
 
@@ -399,6 +453,12 @@ sablegrit --db leaks.db name "Иван Петров"
 sablegrit --db leaks.db name "Ivan Petrov" --city Москва --offline
 sablegrit --db leaks.db name "Иван Петров" --json
 
+# открытый веб-поиск: публичные источники + проверка страниц + web.db
+sablegrit --db leaks.db web torvalds
+sablegrit --db leaks.db web "bobby@test.ru" --mode fast --fetch 2 --json
+sablegrit --db leaks.db web "Иван Петров" --city Москва --mode deep --save
+sablegrit --db leaks.db web example.com --engines crtsh,wayback,wikipedia --json
+
 # плагины
 sablegrit plugin list
 sablegrit plugin run crtsh example.com
@@ -418,7 +478,9 @@ sablegrit --db leaks.db serve --port 6767
 `http://127.0.0.1:6767` — только loopback. В шапке переключатель языка
 **RU / EN** (запоминается в браузере). Панели: граф, поиск (результаты с
 релевантностью и подсветкой, фильтры, экспорт), кластеры, таймлайн, ФИО (поиск
-фото и соцсетей по имени), SELF (аудит собственной экспозиции + рекомендации),
+фото и соцсетей по имени), WEB (открытый веб-поиск: коннекторы, режим бюджета,
+план запросов, хиты с уровнями T0–T3, пивоты, сохранение в web.db),
+SELF (аудит собственной экспозиции + рекомендации),
 VECTORS (telegram + WMN + плагины), WATCH, метаданные (path или drag&drop,
 кнопки HASH / FACE), ingest. API:
 `/api/stats`, `/api/search?q=`, `/api/lookup?sel=`, `/api/resolve?sel=`,
@@ -430,7 +492,9 @@ VECTORS (telegram + WMN + плагины), WATCH, метаданные (path и�
 `/api/face?path=&match_dir=&model=`, `/api/evidence?dir=`,
 `/api/evidence.pdf?dir=&theme=`, `/api/misp?sel=`, `POST /api/ingest`,
 `POST /api/upload?name=&source=`, `GET /api/uploads`, `DELETE /api/source?name=`,
-`/api/search?q=&source=`, `/api/name?q=&city=&offline=1`.
+`/api/search?q=&source=`, `/api/name?q=&city=&offline=1`,
+`/api/web?q=&mode=&deep=&engines=&since=&lang=&region=&limit=&city=&fetch=&
+timeout=&max_seconds=&proxy=&save=`, `/api/web/engines`.
 
 ## Селекторы
 
@@ -452,7 +516,14 @@ src/
   wmn.rs       WhatsMyName: массовая проверка присутствия + save в индекс
   namefind.rs  поиск по ФИО: индекс, транслит, профили, фото-кандидаты
   search.rs    сильный поиск: токены, префиксы, транслит, телефоны, fuzzy, facets
-  mcp.rs       MCP-сервер: stdio + POST /mcp, 15 read-only tools
+  netplan.rs   план веб-поиска: типы селекторов, варианты, бюджеты
+  connectors.rs коннекторы публичного веб-поиска (8 без ключей + SearXNG/Brave/Google CSE)
+  netmatch.rs  нормализация и матчинг селектора в тексте
+  neteval.rs   уровни совпадений T0–T3 и объяснения
+  netrank.rs   RRF-слияние, дедупликация, доверие источников
+  netsearch.rs оркестрация веб-поиска, проверка страниц, фасеты, пивоты
+  webindex.rs  web.db: прогоны, хиты, снимки, сущности, FTS5
+  mcp.rs       MCP-сервер: stdio + POST /mcp, 16 read-only tools
   watch.rs     watchlist и алерты по изменениям индекса
   tui.rs       терминальный дашборд (ratatui)
   telegram.rs  публичный t.me профиль/канал
@@ -489,6 +560,11 @@ src/
   всегда требует визуальной сверки, порог настраивается.
 - Evidence-цепь append-only и хэширует каждую строку через предыдущую:
   правка, удаление или вставка ломает проверку на конкретном индексе.
+- Веб-поиск отправляет наружу только введённый селектор (публичные GET, без
+  логина, капчи и обхода защит); содержимое локальных дампов не загружается.
+  Проверка страниц уважает robots.txt, лимит байт и паузу на хост; капча или
+  бот-чек отключает коннектор, а не обходится. `web.db` — отдельный файл со
+  снимками страниц: чисти его по retention-политике.
 
 ## Дальше
 

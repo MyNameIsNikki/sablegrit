@@ -395,12 +395,12 @@ fn normalize_key(u: &Url) -> String {
 }
 
 #[derive(Default)]
-struct Robots {
+pub(crate) struct Robots {
     rules: Vec<(String, bool)>,
 }
 
 impl Robots {
-    fn allows(&self, url: &Url) -> bool {
+    pub(crate) fn allows(&self, url: &Url) -> bool {
         if self.rules.is_empty() {
             return true;
         }
@@ -418,7 +418,7 @@ impl Robots {
     }
 }
 
-fn fetch_robots(fetcher: &Fetcher, seed: &Url) -> Result<Robots> {
+pub(crate) fn fetch_robots(fetcher: &Fetcher, seed: &Url) -> Result<Robots> {
     let mut u = seed.clone();
     u.set_path("/robots.txt");
     u.set_query(None);

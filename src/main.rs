@@ -6,10 +6,16 @@ mod evidence;
 mod face;
 mod ingest;
 mod mcp;
+mod connectors;
 mod meta;
 mod misp;
 mod models;
 mod namefind;
+mod neteval;
+mod netmatch;
+mod netplan;
+mod netrank;
+mod netsearch;
 mod pdf;
 mod plugins;
 mod report;
@@ -20,6 +26,7 @@ mod telegram;
 mod tui;
 mod verify;
 mod watch;
+mod webindex;
 mod wmn;
 
 #[cfg(feature = "onnx")]
@@ -200,6 +207,57 @@ enum Cmd {
         /// Outbound proxy for probes: http://host:port or socks5h://127.0.0.1:9050 (Tor).
         #[arg(long)]
         proxy: Option<String>,
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Open-web meta-search: query plan, keyless (and env-keyed) connectors,
+    /// RRF fusion, page-text verification and optional local web.db snapshots.
+    Web {
+        /// Email, phone, @username, full name, hash, domain, URL or free text.
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// Search budget: fast, balanced or deep.
+        #[arg(long, default_value = "balanced")]
+        mode: String,
+        /// Shorthand for --mode deep (more variants, dorks, pages).
+        #[arg(long)]
+        deep: bool,
+        /// Comma-separated connector ids (duckduckgo,searxng,brave,google_cse,
+        /// wikipedia,hackernews,github,bluesky,mastodon,wayback,crt).
+        #[arg(long)]
+        engines: Option<String>,
+        /// Lower bound for publication dates (2020 or 2020-06-01).
+        #[arg(long)]
+        since: Option<String>,
+        /// Language hint (ru, en, ...).
+        #[arg(long)]
+        lang: Option<String>,
+        /// Region hint for DuckDuckGo (ru-ru, us-en, ...).
+        #[arg(long)]
+        region: Option<String>,
+        /// Maximum hits returned (1..=100).
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Optional city added to name queries and match context.
+        #[arg(long)]
+        city: Option<String>,
+        /// Top pages to fetch for selector verification (0..=20; default by mode).
+        #[arg(long)]
+        fetch: Option<usize>,
+        /// Per-request timeout in seconds (3..=30).
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Whole-search time budget in seconds (5..=180).
+        #[arg(long)]
+        max_seconds: Option<u64>,
+        /// Optional HTTP/SOCKS proxy, e.g. socks5h://127.0.0.1:9050.
+        #[arg(long)]
+        proxy: Option<String>,
+        /// Save queries, hits, snapshots and entities into web.db next to --db.
+        #[arg(long)]
+        save: bool,
         /// Print raw JSON.
         #[arg(long)]
         json: bool,
@@ -440,7 +498,194 @@ enum EvidenceCmd {
     },
 }
 
+struct WebArgs {
+    query: Vec<String>,
+    mode: String,
+    deep: bool,
+    engines: Option<String>,
+    since: Option<String>,
+    lang: Option<String>,
+    region: Option<String>,
+    limit: usize,
+    city: Option<String>,
+    fetch: Option<usize>,
+    timeout: Option<u64>,
+    max_seconds: Option<u64>,
+    proxy: Option<String>,
+    save: bool,
+    json: bool,
+}
+
+fn run_web_cmd(db: &std::path::Path, args: WebArgs) -> Result<()> {
+    let WebArgs {
+        query, mode, deep, engines, since, lang, region, limit, city, fetch, timeout,
+        max_seconds, proxy, save, json,
+    } = args;
+
+            let q = query.join(" ");
+            let opts = netplan::SearchOpts {
+                mode,
+                deep,
+                engines: engines
+                    .as_deref()
+                    .map(|s| {
+                        s.split(',')
+                            .map(|e| e.trim().to_ascii_lowercase())
+                            .filter(|e| !e.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                since,
+                lang,
+                region,
+                limit,
+                city,
+                fetch,
+                timeout,
+                max_seconds,
+                proxy,
+            };
+            let web_db = save.then(|| webindex::default_path(db));
+            let v = netsearch::search(&q, &opts, web_db.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                let plan = &v["plan"];
+                let st = &v["stats"];
+                println!(
+                    "[=] {} · тип: {} · режим: {} · {} ms",
+                    v["query"].as_str().unwrap_or(&q),
+                    plan["kind"].as_str().unwrap_or("?"),
+                    plan["mode"].as_str().unwrap_or("?"),
+                    st["elapsed_ms"]
+                );
+                let qs: Vec<String> = plan["queries"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|x| format!("{} ({})", x["q"].as_str().unwrap_or(""), x["purpose"].as_str().unwrap_or("")))
+                    .collect();
+                if !qs.is_empty() {
+                    println!("[=] запросы: {}", qs.join(" · "));
+                }
+                if let Some(ds) = plan["dorks"].as_array().filter(|a| !a.is_empty()) {
+                    let dq: Vec<&str> = ds.iter().filter_map(|x| x["q"].as_str()).collect();
+                    println!("[=] дорки: {}", dq.join(" · "));
+                }
+                println!(
+                    "[=] сырых хитов {} → после дедупликации {} → показано {} · проверено страниц {}/{} · T0/T1: {} · запросов {} · потрачено {} ms",
+                    st["raw_hits"],
+                    st["deduped"],
+                    st["returned"],
+                    st["verify_succeeded"],
+                    st["verify_attempted"],
+                    st["verified_strong"],
+                    st["requests_made"],
+                    st["elapsed_ms"]
+                );
+                for c in v["connectors"].as_array().cloned().unwrap_or_default() {
+                    let status = c["status"].as_str().unwrap_or("");
+                    if matches!(status, "unavailable" | "not_selected" | "not_applicable") && c["selected"].as_bool() != Some(true) {
+                        continue;
+                    }
+                    println!(
+                        "    {:<11} {:<16} запросов {} · хитов {} · ошибок {}{}",
+                        c["id"].as_str().unwrap_or("?"),
+                        status,
+                        c["requests"],
+                        c["hits"],
+                        c["errors"],
+                        c["last_error"]
+                            .as_str()
+                            .filter(|e| !e.is_empty())
+                            .map(|e| format!(" — {e}"))
+                            .unwrap_or_default()
+                    );
+                }
+                for h in v["hits"].as_array().cloned().unwrap_or_default() {
+                    let mi = &h["match_info"];
+                    let eng: Vec<&str> = h["engines"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                        .unwrap_or_default();
+                    println!(
+                        "  #{} [{:.2}] [{}] {}",
+                        h["rank"],
+                        h["score"].as_f64().unwrap_or(0.0),
+                        mi["tier"].as_str().unwrap_or("?"),
+                        h["title"].as_str().unwrap_or("(no title)")
+                    );
+                    println!(
+                        "        {} · {} · движки: {}{}",
+                        h["url"].as_str().unwrap_or(""),
+                        mi["label"].as_str().unwrap_or(""),
+                        eng.join(", "),
+                        if mi["verified"].as_bool() == Some(true) { " · подтверждено" } else { "" }
+                    );
+                    if let Some(sig) = mi["signals"].as_array().filter(|a| !a.is_empty()) {
+                        let sigs: Vec<&str> = sig.iter().filter_map(|x| x.as_str()).collect();
+                        println!("        сигналы: {}", sigs.join("; "));
+                    }
+                    if let Some(ctx) = mi["contexts"].as_array().filter(|a| !a.is_empty()) {
+                        println!("        контекст: «{}»", ctx[0].as_str().unwrap_or(""));
+                    }
+                    if let Some(err) = mi["fetch_error"].as_str() {
+                        println!("        проверка страницы: {err}");
+                    }
+                }
+                if let Some(pivots) = v["pivots"].as_array().filter(|a| !a.is_empty()) {
+                    println!("[+] зацепки для следующего шага:");
+                    for p in pivots.iter().take(8) {
+                        println!(
+                            "    {:<8} {} — {} (источники: {})",
+                            p["kind"].as_str().unwrap_or("?"),
+                            p["value"].as_str().unwrap_or(""),
+                            p["hint"].as_str().unwrap_or(""),
+                            p["sources"]
+                                .as_array()
+                                .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "))
+                                .unwrap_or_default()
+                        );
+                    }
+                }
+                if let Some(saved) = v.get("saved") {
+                    if let Some(err) = saved["error"].as_str() {
+                        println!("[!] web.db: {err}");
+                    } else {
+                        println!(
+                            "[+] сохранено в {}: хитов {}, страниц {}, сущностей {}",
+                            saved["db"].as_str().unwrap_or("?"),
+                            saved["hits"],
+                            saved["fetched"],
+                            saved["entities"]
+                        );
+                    }
+                }
+                if let Some(note) = v["notice"].as_str() {
+                    println!("[i] {note}");
+                }
+            }
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    // Debug builds put every match arm's temporaries in one frame and the
+    // default Windows main-thread stack is small; give the CLI a roomy thread.
+    let worker = std::thread::Builder::new()
+        .name("sablegrit-main".into())
+        .stack_size(32 * 1024 * 1024)
+        .spawn(real_main)?;
+    match worker.join() {
+        Ok(res) => res,
+        Err(_) => {
+            eprintln!("[!] fatal: worker thread panicked");
+            std::process::exit(101);
+        }
+    }
+}
+
+fn real_main() -> Result<()> {
     let cli = Cli::parse();
     let mut store = Store::open(&cli.db)?;
 
@@ -949,6 +1194,10 @@ fn main() -> Result<()> {
                     println!("[!] {}", n.as_str().unwrap_or(""));
                 }
             }
+        }
+
+        Cmd::Web { query, mode, deep, engines, since, lang, region, limit, city, fetch, timeout, max_seconds, proxy, save, json } => {
+            run_web_cmd(&cli.db, WebArgs { query, mode, deep, engines, since, lang, region, limit, city, fetch, timeout, max_seconds, proxy, save, json })?;
         }
 
         Cmd::Tg { target, posts } => {

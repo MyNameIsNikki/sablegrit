@@ -12,8 +12,9 @@
 **Local-first OSINT workstation in one Rust binary.** Index your own leaked
 dumps, resolve identity clusters from a single username, email, phone or hash,
 pull metadata out of photos and video, and export a dossier you can defend —
-Markdown, PDF, HTML graph, STIX 2.1 or MISP. Nothing leaves the disk: no cloud,
-no accounts, no API keys, no telemetry.
+Markdown, PDF, HTML graph, STIX 2.1 or MISP. Your index never leaves the disk:
+no cloud, no accounts, no telemetry, and no API keys are needed for web search.
+Network features are explicit, passive and public-GET only.
 
 - **Ingest** CSV / TSV / TXT (`user:pass`, `email:hash`) / SQLite dumps into
   SQLite + FTS5 with normalized identifiers and index on email, phone,
@@ -42,10 +43,19 @@ no accounts, no API keys, no telemetry.
   profiles (WhatsMyName, `t.me` previews, GitHub people search) for avatar
   photo candidates, `og:image` photos and ready-made search links (Yandex,
   Google, VK, OK.ru, etc.); `--offline` for index-only.
+- **Open-web discovery (`web`)** — federated meta-search across keyless public
+  sources (DuckDuckGo HTML, Wikipedia, Hacker News, GitHub users, Bluesky,
+  Mastodon, Wayback CDX, crt.sh; optional SearXNG, Brave or Google CSE via env
+  keys). Typed query planner (`email:`, `phone:`, `username:`, `name:`, hash,
+  domain, URL, free text), RRF fusion and dedupe, match tiers T0–T3, robots-aware
+  verification of top pages in fetched text, facets and next-hop pivots. Never
+  uploads local dump contents; `--save` keeps runs, hits, snapshots and extracted
+  entities in a separate `web.db` next to the index. Same engine in the dashboard
+  WEB tab, `GET /api/web`, and the `sablegrit_web` MCP tool.
 - **Accountability built in** — legal-basis registry with `--strict` gate,
   evidence chain with hashes (`evidence init/add/verify`), self-exposure
   audit, STIX 2.1 and MISP 2.4 export.
-- **MCP server** — 15 read-only tools, 5 resource templates, 3 review prompts;
+- **MCP server** — 16 read-only tools, 4 resources + 5 templates, 3 review prompts;
   stdio or `POST /mcp`, plus a phosphor-green local dashboard on
   `127.0.0.1:6767` and a TUI with watchlist alerts.
 
@@ -68,7 +78,7 @@ lands in `target/release/sablegrit`. Docker, including the prebuilt GHCR image:
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.1.2 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.2.0 mcp
 ```
 
 Connect the MCP server in one command (Claude Code):
@@ -81,7 +91,7 @@ It is also in the [official MCP registry](https://registry.modelcontextprotocol.
 as `io.github.MyNameIsNikki/sablegrit` — no local binary needed, Docker only:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.1.2 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.2.0 mcp
 ```
 
 Claude Desktop, VS Code and Cursor configs: [docs/MCP.md](docs/MCP.md).
@@ -95,6 +105,8 @@ sablegrit --db leaks.db search "Боб Иванов" --json
 sablegrit --db leaks.db resolve username:bobby --hops 2
 sablegrit --db leaks.db dossier username:bobby --pdf --out bobby.pdf
 sablegrit --db leaks.db name "Иван Петров" --city Москва
+sablegrit --db leaks.db web "Иван Петров" --city Москва --fetch 3 --json
+sablegrit --db leaks.db web torvalds --engines github,bluesky --save
 sablegrit --db leaks.db serve --port 6767
 ```
 
@@ -103,7 +115,11 @@ sablegrit --db leaks.db serve --port 6767
 The tool is built for lawful research on your own data and public sources:
 crawling never executes anything, network plugins are read-only and passive,
 private ranges are refused by default, and `--strict` blocks a dossier when no
-legal basis is recorded. You are responsible for what you collect and why.
+legal basis is recorded. Web search sends only the selector you typed to public
+sources over GET, respects robots.txt for page checks, rate-limits per host,
+detects CAPTCHA/bot checks and disables that connector instead of bypassing
+them, and never uploads local dump records. You are responsible for what you
+collect and why.
 
 ## Русский
 

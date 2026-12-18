@@ -44,8 +44,14 @@ input[type=file]{padding:4px;color:var(--dim)}
 input[type=checkbox]{flex:0 0 auto;width:auto;accent-color:#33ff66}
 .dbrow{display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px dotted #123a1c;padding:5px 0;font-size:11px;line-height:1.4}
 .dbrow b{color:var(--ink);font-weight:600}
-#wmnout a,#nameout a,#srchout a{color:var(--ph);text-decoration:none;border-bottom:1px dotted var(--dim)}
-#wmnout a:hover,#nameout a:hover,#srchout a:hover{color:var(--ink);border-bottom-color:var(--ph)}
+#wmnout a,#nameout a,#srchout a,#webout a{color:var(--ph);text-decoration:none;border-bottom:1px dotted var(--dim)}
+#wmnout a:hover,#nameout a:hover,#srchout a:hover,#webout a:hover{color:var(--ink);border-bottom-color:var(--ph)}
+#webout .src{font-size:10px;color:#4a8f62;word-break:break-all;margin-top:2px}
+#webout .snippet{font-size:11px;color:#9dfcba;margin-top:4px;word-break:break-word}
+#webout .ctx{font-size:10px;color:var(--dim);margin-top:3px;word-break:break-word}
+#webout .tier-T0,#webout .tier-T1{color:var(--ph)}
+#webout .tier-T2{color:var(--amber)}
+#webout .tier-T3{color:#8aa39a}
 .pill{font-size:10px;border:1px solid var(--dim);padding:0 4px;color:var(--dim);white-space:nowrap}
 .pill.on{border-color:var(--ph);color:var(--ink)}
 .chip{font-size:10px;padding:2px 6px;border:1px solid #143d22;background:#08120a;color:var(--dim);letter-spacing:0;text-transform:none}
@@ -94,6 +100,7 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
       <button data-tab="sig" class="on" data-i18n="tab_graph"></button>
       <button data-tab="srch" data-i18n="tab_search"></button>
       <button data-tab="name" data-i18n="tab_name"></button>
+      <button data-tab="web" data-i18n="tab_web"></button>
       <button data-tab="self" data-i18n="tab_self"></button>
       <button data-tab="vec" data-i18n="tab_vec"></button>
       <button data-tab="watch" data-i18n="tab_watch"></button>
@@ -132,6 +139,30 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
         <button id="namego" data-i18n="name_go"></button>
         <span id="nameout-status" class="dim"></span>
         <div id="nameout" class="dim" style="margin-top:10px"></div>
+      </section>
+    </div>
+
+    <div id="panel-web" style="display:none">
+      <section><h2 data-i18n="web_h"></h2>
+        <div class="dim" style="margin-bottom:6px" data-i18n="web_sub"></div>
+        <input id="webq" style="width:100%;margin-bottom:5px" data-i18n-ph="web_q_ph">
+        <div style="display:flex;gap:5px;margin-bottom:5px">
+          <select id="webmode" style="flex:0 0 98px" data-i18n-title="web_mode">
+            <option value="fast" data-i18n="web_mode_fast"></option>
+            <option value="balanced" selected data-i18n="web_mode_balanced"></option>
+            <option value="deep" data-i18n="web_mode_deep"></option>
+          </select>
+          <input id="websince" data-i18n-ph="web_since_ph">
+        </div>
+        <input id="webcity" style="width:100%;margin-bottom:5px" data-i18n-ph="web_city_ph">
+        <div class="dim" style="font-size:10px;margin-top:5px" data-i18n="web_engines_h"></div>
+        <div id="webengs" class="chipline"></div>
+        <label class="dim" style="display:flex;gap:6px;align-items:center;font-size:11px;margin-bottom:6px"><input type="checkbox" id="websave"> <span data-i18n="web_save"></span></label>
+        <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+          <button id="webgo" data-i18n="web_go"></button><span id="web-status" class="dim"></span>
+        </div>
+        <div id="webout" class="dim" style="margin-top:10px;white-space:normal"></div>
+        <div class="dim" style="font-size:10px;margin-top:6px" data-i18n="web_note"></div>
       </section>
     </div>
 
@@ -229,9 +260,9 @@ async function api(path,opt){const r=await fetch(path,opt);if(!r.ok){const t=awa
 const I18N={
 en:{
  title:'Sablegrit — console',lang_title:'Interface language',
- q_ph:'email: / phone: / username: / hash: … or any text: name, @handle, domain, phone',
+ q_ph:'email: / phone: / username: / hash: … or any text: name, @handle, domain, phone — web: searches the internet',
  go:'RESOLVE',find:'SEARCH',
- tab_graph:'GRAPH',tab_search:'SEARCH',tab_name:'NAME',tab_self:'SELF',tab_vec:'VECTORS',tab_watch:'WATCH',tab_meta:'META',tab_ing:'INGEST',
+ tab_graph:'GRAPH',tab_search:'SEARCH',tab_name:'NAME',tab_web:'WEB',tab_self:'SELF',tab_vec:'VECTORS',tab_watch:'WATCH',tab_meta:'META',tab_ing:'INGEST',
  stat_line:'{records} records · {sources} sources · FTS5 {fts} · up {uptime}',fts_on:'on',fts_off:'off',
  clusters_h:'Clusters',clusters_none:'no selection',clusters_empty:'no clusters',
  timeline_h:'Timeline',export_h:'Export',basis:'legal basis: {label}',
@@ -284,13 +315,29 @@ en:{
  ing_choose_first:'choose a file first',ing_selected:'selected {name} · {mb} MB',ing_uploading:'uploading {name} · {mb} MB …',
  ing_records:'{n} records',ing_dropped:'dropped {src} · {n} records',ing_confirm:'Drop «{src}» from the index? The file in uploads/ stays.',
  log_ingested:'ingested {written}/{lines} → {source}',
+ web_h:'Open web',web_sub:'Federated meta-search across public sources: typed query plan, fusion and dedupe, match tiers, page-text verification. Public GET only.',
+ web_q_ph:'email / phone / @username / full name / domain / hash',web_mode:'Search budget',web_mode_fast:'fast',web_mode_balanced:'balanced',web_mode_deep:'deep',
+ web_since_ph:'since: 2020 or 2020-06-01',web_city_ph:'city (optional, for names)',web_engines_h:'connectors (none selected = all available)',
+ web_save:'save run, hits and snapshots to web.db',web_go:'SEARCH THE WEB',web_required:'enter a query',
+ web_loading:'searching public sources and verifying top pages… (up to ~30 s, deep up to ~65 s)',
+ web_examples_h:'Try',web_examples:['torvalds','@torvalds','example.com','bobby@test.ru'],
+ web_stats:'{raw} raw → {dedup} deduped → {shown} shown · pages {ok}/{tried} · T0/T1 {strong} · {ms} ms',
+ web_queries:'query plan',web_dorks:'dorks',web_no_hits:'Nothing found on the open web',web_no_hits_hint:'Try another mode, clear engine filters, add a city, or change the query.',
+ web_engines:'Connectors',web_engine_not_run:'not run',web_engine_error:'last error',
+ web_pivots:'Next pivots',web_signals:'signals',web_context:'context',web_verified:'confirmed on fetched page',web_not_fetched:'page not fetched',
+ web_fetch_error:'page check',web_saved:'saved: {hits} hits, {pages} pages, {entities} entities → {db}',web_save_error:'web.db: {err}',
+ web_local:'LOCAL',web_localname:'NAME',web_open:'OPEN',web_copy_url:'COPY URL',web_copy_link:'COPY',
+ web_note:'Public GET only · CAPTCHAs are never bypassed · T0/T1 = confirmed in page text or strong profile match; T2/T3 = probable leads to verify by hand.',
+ web_tier_T0:'confirmed on page',web_tier_T1:'strong match',web_tier_T2:'probable',web_tier_T3:'weak',
+ web_status_ok:'ok',web_status_no_results:'no results',web_status_error:'error',web_status_partial:'partial',web_status_unavailable:'unavailable',web_status_not_selected:'off',web_status_budget_exhausted:'budget',web_status_not_applicable:'n/a',
+ log_web:'web «{q}» ({mode})',log_web_done:'web «{q}»: {raw} raw → {shown} shown · T0/T1 {strong} · {ms} ms',
  node_h:'Node',node_click:'click a node in the graph',drop_overlay:'DROP FILE'
 },
 ru:{
  title:'Sablegrit — консоль',lang_title:'Язык интерфейса',
- q_ph:'email: / phone: / username: / hash: … или любой текст: ФИО, @ник, домен, телефон',
+ q_ph:'email: / phone: / username: / hash: … или любой текст: ФИО, @ник, домен, телефон — web: ищет в интернете',
  go:'В ГРАФ',find:'ИСКАТЬ',
- tab_graph:'ГРАФ',tab_search:'ПОИСК',tab_name:'ФИО',tab_self:'АУДИТ',tab_vec:'СЕТЬ',tab_watch:'WATCH',tab_meta:'МЕТА',tab_ing:'ДАМПЫ',
+ tab_graph:'ГРАФ',tab_search:'ПОИСК',tab_name:'ФИО',tab_web:'ВЕБ',tab_self:'АУДИТ',tab_vec:'СЕТЬ',tab_watch:'WATCH',tab_meta:'МЕТА',tab_ing:'ДАМПЫ',
  stat_line:'{records} записей · {sources} источников · FTS5 {fts} · аптайм {uptime}',fts_on:'вкл',fts_off:'выкл',
  clusters_h:'Кластеры',clusters_none:'ничего не выбрано',clusters_empty:'кластеров нет',
  timeline_h:'Таймлайн',export_h:'Экспорт',basis:'правовое основание: {label}',
@@ -343,6 +390,22 @@ ru:{
  ing_choose_first:'сначала выбери файл',ing_selected:'выбран {name} · {mb} MB',ing_uploading:'загружаю {name} · {mb} MB …',
  ing_records:'{n} записей',ing_dropped:'удалён {src} · {n} записей',ing_confirm:'Удалить «{src}» из индекса? Файл в uploads/ останется.',
  log_ingested:'загружено {written}/{lines} → {source}',
+ web_h:'Открытый интернет',web_sub:'Федеративный метапоиск по публичным источникам: план запросов, слияние и дедупликация, уровни совпадений, проверка текста страниц. Только публичные GET.',
+ web_q_ph:'email / телефон / @ник / ФИО / домен / хэш',web_mode:'Бюджет поиска',web_mode_fast:'быстро',web_mode_balanced:'баланс',web_mode_deep:'глубоко',
+ web_since_ph:'с даты: 2020 или 2020-06-01',web_city_ph:'город (необязательно, для ФИО)',web_engines_h:'коннекторы (ничего не выбрано = все доступные)',
+ web_save:'сохранить прогон, хиты и снимки в web.db',web_go:'ИСКАТЬ В ИНТЕРНЕТЕ',web_required:'введи запрос',
+ web_loading:'ищу по публичным источникам и проверяю страницы… (до ~30 с, глубокий до ~65 с)',
+ web_examples_h:'Попробовать',web_examples:['torvalds','@torvalds','example.com','bobby@test.ru'],
+ web_stats:'сырых {raw} → после дедупа {dedup} → показано {shown} · страниц {ok}/{tried} · T0/T1 {strong} · {ms} мс',
+ web_queries:'план запросов',web_dorks:'дорки',web_no_hits:'В открытом вебе ничего не найдено',web_no_hits_hint:'Попробуй другой режим, сними фильтр движков, добавь город или измени запрос.',
+ web_engines:'Коннекторы',web_engine_not_run:'не запускался',web_engine_error:'последняя ошибка',
+ web_pivots:'Следующие зацепки',web_signals:'сигналы',web_context:'контекст',web_verified:'подтверждено на скачанной странице',web_not_fetched:'страница не скачана',
+ web_fetch_error:'проверка страницы',web_saved:'сохранено: {hits} хитов, {pages} страниц, {entities} сущностей → {db}',web_save_error:'web.db: {err}',
+ web_local:'ЛОКАЛЬНО',web_localname:'ФИО',web_open:'ОТКРЫТЬ',web_copy_url:'КОПИЯ URL',web_copy_link:'КОПИЯ',
+ web_note:'Только публичные GET · капча не обходится · T0/T1 = подтверждено в тексте страницы или сильный профиль; T2/T3 = вероятные зацепки, сверять вручную.',
+ web_tier_T0:'подтверждено на странице',web_tier_T1:'сильное совпадение',web_tier_T2:'вероятно',web_tier_T3:'слабо',
+ web_status_ok:'ok',web_status_no_results:'нет результатов',web_status_error:'ошибка',web_status_partial:'частично',web_status_unavailable:'недоступен',web_status_not_selected:'выкл',web_status_budget_exhausted:'бюджет',web_status_not_applicable:'н/д',
+ log_web:'веб «{q}» ({mode})',log_web_done:'веб «{q}»: сырых {raw} → показано {shown} · T0/T1 {strong} · {ms} мс',
  node_h:'Узел',node_click:'кликни по узлу графа',drop_overlay:'БРОСЬ ФАЙЛ СЮДА'
 }};
 const EXAMPLES={
@@ -375,11 +438,12 @@ for(const n of nodes){const c=color[n.kind]||'#33ff66';ctx.beginPath();ctx.arc(n
 (function loop(){tick();draw();requestAnimationFrame(loop);})();
 
 /* ---- tabs ---- */
-const TABS=['sig','srch','name','self','vec','watch','meta','ing'];
+const TABS=['sig','srch','name','web','self','vec','watch','meta','ing'];
 function switchTab(name){
   document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab===name));
   for(const tab of TABS)$('panel-'+tab).style.display=tab===name?'':'none';
   if(name==='watch')loadWatch();
+  if(name==='web'&&!webCatalog.length)loadWebEngines();
 }
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));
 
@@ -498,6 +562,7 @@ function renderSearch(){
 async function doSearch(qArg){
   const q=String(qArg??$('q').value).trim();
   if(!q){log(t('nothing_selected'),'w');return;}
+  if(/^web\s*:/i.test(q)){return doWebSearch(q.replace(/^web\s*:\s*/i,''));}
   if(/^(name|фио)\s*:/i.test(q)){return nameFind(q);}
   $('q').value=q;switchTab('srch');
   log(t('log_search',{q}));
@@ -548,6 +613,7 @@ $('srchbar').addEventListener('click',e=>{
 });
 $('go').onclick=()=>{
   const v=$('q').value.trim();
+  if(/^web\s*:/i.test(v)) return doWebSearch(v.replace(/^web\s*:\s*/i,'')).catch(e=>log(String(e),'e'));
   if(/^(name|фио)\s*:/i.test(v)){switchTab('name');$('nameq').value=v;return nameFind(v);}
   resolveSel(v).catch(e=>log(String(e),'e'));
 };
@@ -648,6 +714,135 @@ function renderName(){
 $('namego').onclick=()=>nameFind($('nameq').value).catch(e=>log(String(e),'e'));
 $('nameq').addEventListener('keydown',e=>{if(e.key==='Enter')$('namego').click();});
 
+/* ---- open web search ---- */
+let webState={q:'',loading:false,data:null,error:null};
+let webSeq=0,webCatalog=[],webEngs=new Set();
+async function loadWebEngines(){
+  try{webCatalog=await api('/api/web/engines');renderWebEngines();}catch(e){}
+}
+function renderWebEngines(){
+  const box=$('webengs');if(!box)return;
+  const avail=(webCatalog||[]).filter(c=>c.available);
+  if(!avail.length){box.innerHTML='<span class="dim">…</span>';return;}
+  box.innerHTML=avail.map(c=>`<button class="chip ${webEngs.has(c.id)?'on':''}" data-eng="${esc(c.id)}" title="${esc(c.note||'')}">${esc(c.id)}</button>`).join('');
+}
+function renderWeb(){
+  const status=$('web-status'),out=$('webout');if(!out)return;
+  const st=webState;
+  if(st.loading){status.textContent='…';out.className='dim';out.innerHTML='<div class="dim">'+esc(t('web_loading'))+'</div>';return;}
+  if(st.error){status.textContent='';out.className='';out.innerHTML='<div class="card"><span class="red">'+esc(st.error)+'</span></div>';return;}
+  const d=st.data;
+  if(!d){
+    status.textContent='';
+    const ex=I18N[LANG].web_examples||I18N.en.web_examples;
+    out.className='dim';
+    out.innerHTML='<div class="statline">'+esc(t('web_examples_h'))+':</div><div class="chipline">'+ex.map(x=>`<button class="chip" data-web="example" data-q="${esc(x)}">${esc(x)}</button>`).join('')+'</div><div class="statline">'+esc(t('web_sub'))+'</div>';
+    return;
+  }
+  const plan=d.plan||{},stt=d.stats||{},hits=d.hits||[];
+  status.textContent=(stt.elapsed_ms!=null)?Math.round(stt.elapsed_ms/1000)+'s':'';
+  let h='';
+  h+=`<div class="card"><div class="row"><b>${esc(d.query)}</b><span class="pill">${esc(plan.kind||'?')} · ${esc(plan.mode||'?')}</span></div><div class="dim" style="margin-top:3px;font-size:11px">${esc(t('web_stats',{raw:stt.raw_hits??0,dedup:stt.deduped??0,shown:stt.returned??hits.length,ok:stt.verify_succeeded??0,tried:stt.verify_attempted??0,strong:stt.verified_strong??0,ms:stt.elapsed_ms??0}))}</div>`;
+  if(plan.selector&&plan.selector.value)h+=`<div class="dim" style="font-size:10px;margin-top:2px">selector: ${esc(plan.selector.value)}${plan.selector.context_tokens&&plan.selector.context_tokens.length?' · city: '+esc(plan.selector.context_tokens.join(' ')):''}</div>`;
+  if(d.saved){
+    if(d.saved.error)h+=`<div class="amber" style="font-size:10px;margin-top:3px">${esc(t('web_save_error',{err:d.saved.error}))}</div>`;
+    else h+=`<div class="dim" style="font-size:10px;margin-top:3px">${esc(t('web_saved',{hits:d.saved.hits??0,pages:d.saved.fetched??0,entities:d.saved.entities??0,db:d.saved.db||'web.db'}))}</div>`;
+  }
+  const qs=(plan.queries||[]).map(x=>`<div><span class="pill">${esc(x.purpose)}</span> ${esc(x.q)}</div>`).join('');
+  const ds=(plan.dorks||[]).map(x=>`<div><span class="pill">dork</span> ${esc(x.q)}</div>`).join('');
+  if(qs||ds)h+=`<details><summary>${esc(t('web_queries'))} · ${(plan.queries||[]).length}${(plan.dorks||[]).length?' · '+esc(t('web_dorks'))+' '+plan.dorks.length:''}</summary>${qs}${ds}</details>`;
+  const conns=(d.connectors||[]).filter(c=>(c.requests>0)||['unavailable','error','partial'].includes(c.status));
+  if(conns.length){
+    h+=`<details style="margin-top:4px" ${conns.some(c=>c.errors>0)?'open':''}><summary>${esc(t('web_engines'))} · ${conns.length}</summary><div class="chipline">`+conns.map(c=>{
+      const cls=c.status==='ok'?'on':'';
+      const err=c.last_error?` title="${esc(t('web_engine_error')+': '+c.last_error)}"`:'';
+      return `<span class="pill ${cls}"${err}>${esc(c.id)}: ${esc(t('web_status_'+c.status)||c.status)}${c.requests?' · '+c.requests+'/'+c.hits:''}</span>`;
+    }).join('')+`</div></details>`;
+  }
+  if(!hits.length){
+    h+=`<div class="card"><div>${esc(t('web_no_hits'))}</div><div class="dim" style="margin-top:4px">${esc(t('web_no_hits_hint'))}</div></div>`;
+  }else{
+    const terms=String(d.query||'').split(/\s+/).filter(x=>x.length>=2);
+    hits.forEach((x,i)=>{
+      const mi=x.match_info||{},tier=mi.tier||'T3';
+      const eng=(x.engines||[]).map(e=>`<span class="pill">${esc(e)}</span>`).join(' ');
+      h+=`<div class="hit" data-i="${i}">`;
+      h+=`<div class="row"><span><span class="dim">#${x.rank}</span> <span class="score">${Math.round((x.score||0)*100)}</span> <span class="badge tier-${esc(tier)}">${esc(tier)} ${esc(t('web_tier_'+tier))}</span>${mi.verified?' <span class="pill on">'+esc(t('web_verified'))+'</span>':''}</span><span style="white-space:nowrap">${eng}</span></div>`;
+      h+=`<div class="bar"><i style="width:${Math.max(2,Math.min(100,Math.round((x.score||0)*100)))}%"></i></div>`;
+      h+=`<div class="title"><a href="${esc(x.url)}" target="_blank" rel="noreferrer">${hl(x.title||x.url,terms)}</a></div>`;
+      h+=`<div class="src">${esc(x.url)}${x.published?' · '+esc(x.published):''}${x.corroboration>1?' · ×'+x.corroboration+' sources':''}</div>`;
+      if(x.snippet)h+=`<div class="snippet">${hl(x.snippet,terms)}</div>`;
+      const sig=mi.signals||[];if(sig.length)h+=`<div class="why">${esc(t('web_signals'))}: ${esc(sig.join('; '))}</div>`;
+      const ctx=mi.contexts||[];if(ctx.length)h+=`<div class="ctx">${esc(t('web_context'))}: «${esc(ctx[0])}»</div>`;
+      if(mi.in_text===false&&!mi.fetch_error)h+=`<div class="ctx">${esc(t('web_not_fetched'))}</div>`;
+      if(mi.fetch_error)h+=`<div class="ctx amber">${esc(t('web_fetch_error'))}: ${esc(mi.fetch_error)}</div>`;
+      h+=`<div class="acts">`;
+      if(['email','phone','username','hash'].includes(plan.kind)){
+        const pre={email:'email:',phone:'phone:',username:'username:',hash:'hash:'}[plan.kind];
+        h+=`<button data-web="local" data-sel="${esc(pre+(plan.selector.value||''))}">${esc(t('web_local'))}</button>`;
+      }
+      if(plan.kind==='name')h+=`<button data-web="localname" data-q="${esc(plan.selector.value||d.query)}">${esc(t('web_localname'))}</button>`;
+      h+=`<button data-web="copy" data-i="${i}">${esc(t('web_copy_url'))}</button>`;
+      h+=`</div></div>`;
+    });
+  }
+  const piv=d.pivots||[];
+  if(piv.length){
+    h+=`<div class="card"><div class="dim" style="margin-bottom:3px">${esc(t('web_pivots'))}</div><div class="chipline" style="margin:0">`+piv.slice(0,10).map(p=>`<button class="chip" data-web="pivot" data-kind="${esc(p.kind)}" data-v="${esc(p.value)}" title="${esc(p.hint||'')}">${esc(p.kind)}: ${esc(p.value)}</button>`).join('')+`</div></div>`;
+  }
+  out.className='';out.innerHTML=h;
+}
+async function doWebSearch(qArg){
+  let q=String(qArg??$('webq').value).trim().replace(/^web\s*:\s*/i,'').trim();
+  if(!q){log(t('web_required'),'w');return;}
+  $('webq').value=q;switchTab('web');
+  const mode=$('webmode').value||'balanced';
+  const since=$('websince').value.trim(),city=$('webcity').value.trim();
+  const qs=new URLSearchParams({q,mode,limit:'15',lang:LANG});
+  if(since)qs.set('since',since);
+  if(city)qs.set('city',city);
+  if(webEngs.size)qs.set('engines',Array.from(webEngs).join(','));
+  if($('websave').checked)qs.set('save','1');
+  webState={q,loading:true,data:null,error:null};
+  const seq=++webSeq;renderWeb();
+  log(t('log_web',{q,mode}));
+  try{
+    const d=await api('/api/web?'+qs.toString());
+    if(seq!==webSeq)return;
+    webState={q,loading:false,data:d,error:null};
+    const s=d.stats||{};
+    log(t('log_web_done',{q:d.query||q,raw:s.raw_hits??0,shown:s.returned??0,strong:s.verified_strong??0,ms:s.elapsed_ms??0}));
+    renderWeb();
+  }catch(e){
+    if(seq!==webSeq)return;
+    webState={q,loading:false,data:null,error:String(e)};
+    renderWeb();log(String(e),'e');
+  }
+}
+$('webgo').onclick=()=>doWebSearch().catch(e=>log(String(e),'e'));
+$('webq').addEventListener('keydown',e=>{if(e.key==='Enter')$('webgo').click();});
+$('webengs').addEventListener('click',e=>{
+  const b=e.target.closest('[data-eng]');if(!b)return;
+  const id=b.dataset.eng;
+  if(webEngs.has(id))webEngs.delete(id);else webEngs.add(id);
+  renderWebEngines();
+});
+$('webout').addEventListener('click',e=>{
+  const el=e.target.closest('[data-web]');if(!el)return;
+  const act=el.dataset.web;
+  if(act==='example'){doWebSearch(el.dataset.q);return;}
+  if(act==='pivot'){
+    const pre={email:'email:',phone:'phone:',username:'username:',domain:'domain:'}[el.dataset.kind]||'';
+    doWebSearch(pre+el.dataset.v);return;
+  }
+  if(act==='local'){$('q').value=el.dataset.sel;doSearch(el.dataset.sel);return;}
+  if(act==='localname'){$('nameq').value=el.dataset.q;switchTab('name');nameFind(el.dataset.q);return;}
+  if(act==='copy'){
+    const x=((webState.data||{}).hits||[])[+el.dataset.i];if(!x)return;
+    navigator.clipboard?.writeText(x.url).then(()=>log(t('copied')+x.url)).catch(()=>{});return;
+  }
+});
+
 /* ---- export: STIX / MISP / PDF ---- */
 $('stixgo').onclick=async()=>{const sel=$('q').value.trim();if(!sel)return log(t('nothing_selected'),'w');try{const d=await api('/api/stix?sel='+encodeURIComponent(sel));const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='sablegrit-'+sel.replace(/[^a-z0-9]+/gi,'-')+'.stix.json';a.click();URL.revokeObjectURL(a.href);$('stixout').textContent=d.objects.length+' objects';}catch(e){log(String(e),'e');}};
 $('mispgo').onclick=async()=>{const sel=$('q').value.trim();if(!sel)return log(t('nothing_selected'),'w');try{const d=await api('/api/misp?sel='+encodeURIComponent(sel));const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='sablegrit-'+sel.replace(/[^a-z0-9]+/gi,'-')+'.misp.json';a.click();URL.revokeObjectURL(a.href);$('stixout').textContent=d.Event.Attribute.length+' attributes';}catch(e){log(String(e),'e');}};
@@ -700,10 +895,10 @@ function applyLang(){
   document.querySelectorAll('[data-i18n]').forEach(el=>{el.textContent=t(el.dataset.i18n);});
   document.querySelectorAll('[data-i18n-ph]').forEach(el=>{el.placeholder=t(el.dataset.i18nPh);});
   document.querySelectorAll('[data-i18n-title]').forEach(el=>{el.title=t(el.dataset.i18nTitle);});
-  renderStats();renderClusters(lastClusters);renderTimeline(lastTimeline);renderSearch();renderName();renderDbs();renderPlugins();renderWatch();
+  renderStats();renderClusters(lastClusters);renderTimeline(lastTimeline);renderSearch();renderName();renderWebEngines();renderWeb();renderDbs();renderPlugins();renderWatch();
 }
 $('lang').onchange=()=>{LANG=$('lang').value;localStorage.setItem('sg_lang',LANG);applyLang();};
-applyLang();refreshStats();setInterval(refreshStats,15000);loadDbs();loadPlugins();loadWatch();
+applyLang();refreshStats();setInterval(refreshStats,15000);loadDbs();loadPlugins();loadWatch();loadWebEngines();
 log(t('log_ready'));
 </script>
 </body>

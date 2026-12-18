@@ -22,7 +22,7 @@ use tokio::io::AsyncWriteExt;
 use crate::crawl::{self, CrawlConfig};
 use crate::models::Kind;
 use crate::store::Store;
-use crate::{audit, consent, engines, evidence, face, ingest, mcp, meta, misp, namefind, pdf, plugins, report, resolve, telegram, verify, watch, wmn};
+use crate::{audit, connectors, consent, engines, evidence, face, ingest, mcp, meta, misp, namefind, netplan, netsearch, pdf, plugins, report, resolve, telegram, verify, watch, webindex, wmn};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -203,7 +203,9 @@ pub fn run(store: Store, db_path: PathBuf, host: String, port: u16) -> Result<()
         .route("/api/stix", get(stix_bundle))
         .route("/api/misp", get(misp_event))
         .route("/api/wmn", get(wmn_scan))
-.route("/api/name", get(name_find))
+        .route("/api/name", get(name_find))
+        .route("/api/web", get(web_search))
+        .route("/api/web/engines", get(web_engines))
         .route("/api/audit", get(self_audit))
         .route("/api/consent", get(consent_status))
         .route("/api/subjects", get(subject_list))
@@ -542,6 +544,73 @@ async fn name_find(State(state): State<AppState>, Query(q): Query<NameQ>) -> Api
     })
     .await
     .map_err(|e| ApiError::bad(format!("task: {e}")))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct WebQ {
+    q: String,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    deep: Option<u8>,
+    #[serde(default)]
+    engines: Option<String>,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    city: Option<String>,
+    #[serde(default)]
+    fetch: Option<usize>,
+    #[serde(default)]
+    timeout: Option<u64>,
+    #[serde(default)]
+    max_seconds: Option<u64>,
+    #[serde(default)]
+    proxy: Option<String>,
+    #[serde(default)]
+    save: Option<u8>,
+}
+
+async fn web_engines() -> ApiResult {
+    Ok(Json(json!(connectors::catalog())))
+}
+
+async fn web_search(State(state): State<AppState>, Query(q): Query<WebQ>) -> ApiResult {
+    let opts = netplan::SearchOpts {
+        mode: q.mode.unwrap_or_else(|| "balanced".into()),
+        deep: q.deep.unwrap_or(0) != 0,
+        engines: q
+            .engines
+            .as_deref()
+            .map(|s| {
+                s.split(',')
+                    .map(|e| e.trim().to_ascii_lowercase())
+                    .filter(|e| !e.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        since: q.since,
+        lang: q.lang,
+        region: q.region,
+        limit: q.limit.unwrap_or(20).clamp(1, 100),
+        city: q.city,
+        fetch: q.fetch,
+        timeout: q.timeout,
+        max_seconds: q.max_seconds,
+        proxy: q.proxy,
+    };
+    let web_db = (q.save.unwrap_or(0) != 0).then(|| webindex::default_path(&state.db_path));
+    let query = q.q.clone();
+    let v = tokio::task::spawn_blocking(move || netsearch::search(&query, &opts, web_db.as_deref()))
+        .await
+        .map_err(|e| ApiError::bad(format!("task: {e}")))??;
     Ok(Json(v))
 }
 
