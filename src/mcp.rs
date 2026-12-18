@@ -19,7 +19,7 @@ use std::time::Duration;
 use crate::store::Store;
 use crate::{
     crawl, extract, graphx, meta, misp, namefind, netpivot, netplan, netsearch, photos, plugins, report, resolve, telegram, verify,
-    watch, webindex, wmn, hybrid, batch,
+    watch, webindex, webwatch, wmn, hybrid, batch,
 };
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -264,7 +264,8 @@ pub fn tool_defs() -> Value {
             "Hybrid local search over indexed records: strong lexical search (multi-token, translit, phones, typos) plus RU/EN concept expansion (email/почта, nick/ник, leak/утечка …) and character-trigram cosine rerank (translit-aware). Fully offline, model-free. Returns ranked hits with lexical/semantic scores, matched fields and concepts.",
             json!({
                 "query": { "type": "string", "description": "Natural query in Russian or English, e.g. 'почта иванова' or 'ник vasya'" },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 20 }
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 20 },
+                "model": { "type": "string", "description": "Optional sentence-embedding ONNX model path for neural rerank (needs onnx feature and vocab.txt next to it)" }
             }),
             json!(["query"])
         ),
@@ -338,6 +339,29 @@ pub fn tool_defs() -> Value {
                 "max_lines": { "type": "integer", "minimum": 1, "maximum": 1000000, "default": 10000 }
             }),
             json!(["input"])
+        ),
+        tool(
+            "sablegrit_webwatch",
+            "Monitor selectors on the open web: add/ls/rm watches, run due watches (or one watch, or all with force), list alerts (new_hit and tier_up), and ack alerts. Watches keep a seen-hits baseline in web.db; each run executes the normal public-GET search pipeline with its budgets and saves snapshots. action=ls is read-only for listing; action=run performs network requests.",
+            json!({
+                "action": { "type": "string", "enum": ["ls", "add", "rm", "run", "alerts", "ack"], "default": "ls" },
+                "selector": { "type": "string", "description": "Selector for add, e.g. username:torvalds or email:a@b.c" },
+                "note": { "type": "string" },
+                "mode": { "type": "string", "enum": ["fast", "balanced", "deep"], "default": "balanced" },
+                "engines": { "type": "array", "items": { "type": "string" } },
+                "interval": { "type": "integer", "minimum": 60, "maximum": 2592000, "default": 3600 },
+                "since": { "type": "string" },
+                "lang": { "type": "string" },
+                "region": { "type": "string" },
+                "city": { "type": "string" },
+                "target": { "type": "string", "description": "Watch id or selector for rm/run" },
+                "force": { "type": "boolean", "default": false, "description": "With run: run all watches regardless of due time" },
+                "unread": { "type": "boolean", "default": false },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 },
+                "id": { "type": "integer", "description": "Alert id for ack" },
+                "all": { "type": "boolean", "default": false, "description": "With ack: acknowledge all unread" }
+            }),
+            json!(["action"])
         ),
         tool(
             "sablegrit_telegram",
@@ -573,7 +597,8 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
         "sablegrit_hybrid" => {
             let query = arg_str(args, "query").unwrap_or_default();
             let limit = arg_usize(args, "limit").unwrap_or(20).clamp(1, 500);
-            Ok(json_text(&hybrid::hybrid_search(store, query, limit)?))
+            let model = arg_str(args, "model").map(PathBuf::from);
+            Ok(json_text(&hybrid::hybrid_search_model(store, query, limit, model.as_deref())?))
         }
         "sablegrit_investigate" => {
             let query = arg_str(args, "query").unwrap_or_default();
@@ -659,6 +684,38 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
             let wdb = webindex::default_path(store.path());
             let v = batch::run(store, Path::new(input), &opts, Some(&wdb))?;
             Ok(json_text(&v))
+        }
+        "sablegrit_webwatch" => {
+            let wdb = webindex::default_path(store.path());
+            match arg_str(args, "action").unwrap_or("ls") {
+                "add" => {
+                    let opts = webwatch::WatchOpts {
+                        note: arg_str(args, "note").map(|s| s.to_string()),
+                        mode: arg_str(args, "mode").unwrap_or("balanced").to_string(),
+                        engines: split_list(args, "engines"),
+                        since: arg_str(args, "since").map(|s| s.to_string()),
+                        lang: arg_str(args, "lang").map(|s| s.to_string()),
+                        region: arg_str(args, "region").map(|s| s.to_string()),
+                        city: arg_str(args, "city").map(|s| s.to_string()),
+                        interval_secs: arg_usize(args, "interval").unwrap_or(3600) as u64,
+                        fetch: arg_usize(args, "fetch"),
+                        timeout: arg_usize(args, "timeout").map(|n| n as u64),
+                        max_seconds: arg_usize(args, "max_seconds").map(|n| n as u64),
+                    };
+                    Ok(json_text(&webwatch::add(&wdb, &arg_str(args, "selector").unwrap_or_default(), &opts)?))
+                }
+                "rm" => Ok(json_text(&webwatch::remove(&wdb, &arg_str(args, "target").or_else(|| arg_str(args, "selector")).unwrap_or_default())?)),
+                "run" => {
+                    let target = arg_str(args, "target").or_else(|| arg_str(args, "selector")).map(|s| s.to_string());
+                    Ok(json_text(&webwatch::run(&wdb, target.as_deref(), arg_bool(args, "force"))?))
+                }
+                "alerts" => Ok(json_text(&webwatch::alerts(&wdb, arg_bool(args, "unread"), arg_usize(args, "limit").unwrap_or(50))?)),
+                "ack" => {
+                    let id = arg_usize(args, "id").map(|x| x as i64);
+                    Ok(json_text(&webwatch::ack(&wdb, id, arg_bool(args, "all"))?))
+                }
+                _ => Ok(json_text(&webwatch::list(&wdb)?)),
+            }
         }
         "sablegrit_telegram" => {
             let target = arg_str(args, "target").unwrap_or_default();

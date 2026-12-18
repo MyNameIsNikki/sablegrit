@@ -163,6 +163,17 @@ struct Cand {
 
 /// Hybrid search entry point. Explanation-friendly JSON output.
 pub fn hybrid_search(store: &Store, query: &str, limit: usize) -> Result<Value> {
+    hybrid_search_model(store, query, limit, None)
+}
+
+/// Hybrid search with an optional sentence-embedding ONNX model that reranks
+/// the best candidates (needs the `onnx` feature and a model + vocab.txt).
+pub fn hybrid_search_model(
+    store: &Store,
+    query: &str,
+    limit: usize,
+    model: Option<&std::path::Path>,
+) -> Result<Value> {
     let started = Instant::now();
     let query = query.trim();
     let limit = limit.clamp(1, 500);
@@ -235,7 +246,12 @@ pub fn hybrid_search(store: &Store, query: &str, limit: usize) -> Result<Value> 
 
     let max_lex = map.values().map(|c| c.lexical).fold(0.0f64, f64::max).max(1e-9);
     let qnorm = norm_text(query);
-    let mut hits: Vec<Value> = Vec::new();
+    struct Row {
+        key: String,
+        score: f64,
+        value: Value,
+    }
+    let mut rows: Vec<Row> = Vec::new();
     for key in &order {
         let c = &map[key];
         let doc_text = record_text(&c.rec);
@@ -244,7 +260,7 @@ pub fn hybrid_search(store: &Store, query: &str, limit: usize) -> Result<Value> 
         let concept_bonus = if c.concepts.is_empty() { 0.0 } else { (0.06 * c.concepts.len() as f64).min(0.18) };
         let score = (0.62 * lex_norm + 0.30 * semantic + concept_bonus).clamp(0.0, 1.0);
         let r = &c.rec;
-        hits.push(json!({
+        let value = json!({
             "score": (score * 10000.0).round() / 10000.0,
             "lexical": (lex_norm * 10000.0).round() / 10000.0,
             "semantic": (semantic * 10000.0).round() / 10000.0,
@@ -257,25 +273,71 @@ pub fn hybrid_search(store: &Store, query: &str, limit: usize) -> Result<Value> 
                 "password_hash": r.password_hash, "source": r.source,
                 "line_no": r.line_no, "raw": r.raw.chars().take(400).collect::<String>(),
             }
-        }));
+        });
+        rows.push(Row { key: key.clone(), score, value });
     }
-    hits.sort_by(|a, b| b["score"].as_f64().unwrap_or(0.0).partial_cmp(&a["score"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
-    let total = hits.len();
-    hits.truncate(limit);
+    rows.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+
+    // Optional neural rerank over the top candidates (bounded for CPU sanity).
+    const RERANK_CANDIDATES: usize = 60;
+    let k = rows.len().min(RERANK_CANDIDATES);
+    let rr = if k == 0 {
+        crate::rerank::RerankOutcome {
+            scores: None,
+            model: None,
+            note: "no candidates".into(),
+        }
+    } else {
+        let texts: Vec<String> = rows[..k]
+            .iter()
+            .map(|row| record_text(&map[&row.key].rec).chars().take(900).collect())
+            .collect();
+        crate::rerank::score_texts(query, &texts, model)
+    };
+    let mut neural_on = false;
+    if let Some(scores) = &rr.scores {
+        neural_on = true;
+        for (i, row) in rows.iter_mut().take(k).enumerate() {
+            let cos = scores.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            let base = row.score;
+            let blended = (0.50 * base + 0.50 * cos).clamp(0.0, 1.0);
+            row.score = blended;
+            if let Some(obj) = row.value.as_object_mut() {
+                obj.insert("neural".into(), json!((cos * 10000.0).round() / 10000.0));
+                obj.insert("base_score".into(), json!((base * 10000.0).round() / 10000.0));
+                obj.insert("score".into(), json!((blended * 10000.0).round() / 10000.0));
+            }
+        }
+        rows.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    }
+    let total = rows.len();
+    let hits: Vec<Value> = rows.into_iter().take(limit).map(|row| row.value).collect();
+    let mut notes = vec![
+        "local only: lexical strong-search + trigram cosine + RU/EN concept expansion".to_string(),
+        "semantic score is character-trigram similarity (translit-aware), not a neural embedding".to_string(),
+    ];
+    if neural_on {
+        notes.push("neural rerank blended 50/50 with the base score for the top candidates".to_string());
+    } else if !rr.note.is_empty() && (model.is_some() || std::env::var("SABLEGRIT_EMBED_MODEL").is_ok()) {
+        notes.push(rr.note.clone());
+    }
     Ok(json!({
         "query": query,
-        "mode": "hybrid-bm25-trigram-concepts",
+        "mode": if neural_on { "hybrid-bm25-trigram-concepts+neural-rerank" } else { "hybrid-bm25-trigram-concepts" },
         "concepts": concepts,
         "expanded": expanded,
         "queries_run": queries_run,
+        "rerank": {
+            "enabled": neural_on,
+            "model": rr.model,
+            "candidates": k,
+            "note": rr.note,
+        },
         "total": total,
         "returned": hits.len(),
         "hits": hits,
         "took_ms": started.elapsed().as_millis() as u64,
-        "notes": [
-            "local only: lexical strong-search + trigram cosine + RU/EN concept expansion",
-            "semantic score is character-trigram similarity (translit-aware), not a neural embedding"
-        ]
+        "notes": notes
     }))
 }
 

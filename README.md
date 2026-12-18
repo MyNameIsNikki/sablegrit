@@ -63,7 +63,15 @@ Network features are explicit, passive and public-GET only.
 - **Local hybrid search (`hybrid`)** - model-free search combining SQLite FTS5
   lexical ranking, RU/EN concept expansion, Cyrillic-Latin transliteration and
   character-trigram cosine reranking. Works offline; wired into `/api/hybrid`
-  and `sablegrit_hybrid`.
+  and `sablegrit_hybrid`. With the `onnx` feature and a sentence-embedding
+  model (`--model` or `SABLEGRIT_EMBED_MODEL` + vocab), the top 60 candidates
+  are reranked by neural cosine (0.5 base + 0.5 cosine); without a model it
+  stays model-free.
+- **Web monitoring (`webwatch`)** - watched selectors stored in `web.db` with
+  per-connector/mode options and an interval; `webwatch run` re-runs due
+  watches, saves runs, diffs hits and emits `new_hit` / `tier_up` alerts with
+  severity, `alerts`, `ack`, `ls`, `rm`; `--force` re-checks now. Monitors
+  card in the dashboard WEB tab, `/api/webwatch` and `sablegrit_webwatch`.
 - **Graph analytics (`graph`)** - weighted PageRank, betweenness, components,
   label-propagation communities, modularity and hubs over the identity graph;
   export GraphML, GEXF, DOT or JSON. Included in dossier v2.
@@ -78,7 +86,7 @@ Network features are explicit, passive and public-GET only.
 - **Accountability built in** - legal-basis registry with `--strict` gate,
   evidence chain with hashes (`evidence init/add/verify`), self-exposure
   audit, STIX 2.1 and MISP 2.4 export.
-- **MCP server** - 22 read-only tools, 4 resources + 5 templates, 3 review prompts;
+- **MCP server** - 24 read-only tools, 4 resources + 5 templates, 3 review prompts;
   stdio or `POST /mcp`, plus a phosphor-green local dashboard on
   `127.0.0.1:6767` and a TUI with watchlist alerts.
 
@@ -101,7 +109,7 @@ lands in `target/release/sablegrit`. Docker, including the prebuilt GHCR image:
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.3.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.4.0 mcp
 ```
 
 Connect the MCP server in one command (Claude Code):
@@ -114,7 +122,7 @@ It is also in the [official MCP registry](https://registry.modelcontextprotocol.
 as `io.github.MyNameIsNikki/sablegrit` — no local binary needed, Docker only:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.3.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.4.0 mcp
 ```
 
 Claude Desktop, VS Code and Cursor configs: [docs/MCP.md](docs/MCP.md).
@@ -138,6 +146,10 @@ sablegrit --db leaks.db ingest ./docs --source archive --ocr
 sablegrit --db leaks.db extract report.pdf --json
 sablegrit --db leaks.db photos ./pictures --geojson places.geojson --html report.html
 sablegrit --db leaks.db batch selectors.txt --kind investigate --out results.jsonl
+sablegrit --db leaks.db webwatch add username:bobby --engines github,bluesky --interval 3600
+sablegrit --db leaks.db webwatch run --json
+sablegrit --db leaks.db webwatch alerts --unread
+sablegrit --db leaks.db hybrid "password leak" --model models/minilm.onnx --json
 sablegrit --db leaks.db serve --port 6767
 ```
 

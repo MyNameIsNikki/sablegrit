@@ -23,7 +23,7 @@ use crate::crawl::{self, CrawlConfig};
 use crate::{graphx, hybrid, netpivot};
 use crate::models::Kind;
 use crate::store::Store;
-use crate::{audit, connectors, consent, engines, evidence, face, ingest, mcp, meta, misp, namefind, netplan, netsearch, pdf, plugins, report, resolve, telegram, verify, watch, webindex, wmn};
+use crate::{audit, connectors, consent, engines, evidence, face, ingest, mcp, meta, misp, namefind, netplan, netsearch, pdf, plugins, report, resolve, telegram, verify, watch, webindex, webwatch, wmn};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -208,6 +208,7 @@ pub fn run(store: Store, db_path: PathBuf, host: String, port: u16) -> Result<()
         .route("/api/web", get(web_search))
         .route("/api/web/engines", get(web_engines))
         .route("/api/webdb", get(webdb_get))
+        .route("/api/webwatch", get(webwatch_get))
         .route("/api/hybrid", get(hybrid_get))
         .route("/api/investigate", get(investigate_get))
         .route("/api/graph", get(graph_get))
@@ -740,6 +741,85 @@ async fn webdb_get(State(state): State<AppState>, Query(q): Query<WebdbQ>) -> Ap
         "stats" => webindex::stats(&wdb)?,
         "prune" => webindex::prune(&wdb, q.days.unwrap_or(30))?,
         other => return Err(ApiError::bad(format!("unknown action: {other}"))),
+    };
+    Ok(Json(v))
+}
+
+#[derive(Deserialize, Default)]
+struct WebwatchQ {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    selector: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    engines: Option<String>,
+    #[serde(default)]
+    interval: Option<u64>,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    city: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    fetch: Option<usize>,
+    #[serde(default)]
+    timeout: Option<u64>,
+    #[serde(default)]
+    max_seconds: Option<u64>,
+    #[serde(default)]
+    force: Option<u8>,
+    #[serde(default)]
+    unread: Option<u8>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    id: Option<i64>,
+    #[serde(default)]
+    all: Option<u8>,
+}
+
+async fn webwatch_get(State(state): State<AppState>, Query(q): Query<WebwatchQ>) -> ApiResult {
+    let wdb = webindex::default_path(&state.db_path);
+    let action = q.action.clone().unwrap_or_else(|| "ls".into());
+    let limit = q.limit.unwrap_or(50).clamp(1, 500);
+    let v = match action.as_str() {
+        "add" => {
+            let opts = webwatch::WatchOpts {
+                note: q.note.clone(),
+                mode: q.mode.clone().unwrap_or_else(|| "balanced".into()),
+                engines: q.engines.as_deref().map(|s| s.split(',').map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty()).collect()).unwrap_or_default(),
+                since: q.since.clone(),
+                lang: q.lang.clone(),
+                region: q.region.clone(),
+                city: q.city.clone(),
+                interval_secs: q.interval.unwrap_or(3600).clamp(60, 2_592_000),
+                fetch: q.fetch,
+                timeout: q.timeout,
+                max_seconds: q.max_seconds,
+            };
+            webwatch::add(&wdb, q.selector.as_deref().unwrap_or(""), &opts)?
+        }
+        "rm" => webwatch::remove(&wdb, q.target.as_deref().or(q.selector.as_deref()).unwrap_or(""))?,
+        "alerts" => webwatch::alerts(&wdb, q.unread.unwrap_or(0) != 0, limit)?,
+        "ack" => webwatch::ack(&wdb, q.id, q.all.unwrap_or(0) != 0)?,
+        "run" => {
+            let target = q.target.clone().or_else(|| q.selector.clone());
+            let force = q.force.unwrap_or(0) != 0;
+            let wdb2 = wdb.clone();
+            tokio::task::spawn_blocking(move || webwatch::run(&wdb2, target.as_deref(), force))
+                .await
+                .map_err(|e| ApiError::bad(format!("task: {e}")))??
+        }
+        _ => webwatch::list(&wdb)?,
     };
     Ok(Json(v))
 }

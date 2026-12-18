@@ -1,7 +1,7 @@
 # MCP: using Sablegrit from an agent
 
 Sablegrit is an MCP server over stdio (and `POST /mcp` on the dashboard).
-Transport: `2025-06-18`. Tools: 22. Resources: 4 + 5 templates. Prompts: 3.
+Transport: `2025-06-18`. Tools: 24. Resources: 4 + 5 templates. Prompts: 3.
 
 ## Claude Desktop / Claude Code
 
@@ -45,7 +45,7 @@ shape as Claude Desktop.
 
 | Surface | Names |
 |---|---|
-| Tools | `sablegrit_stats`, `sablegrit_search`, `sablegrit_lookup`, `sablegrit_resolve`, `sablegrit_verify`, `sablegrit_dossier`, `sablegrit_name`, `sablegrit_web`, `sablegrit_wmn`, `sablegrit_telegram`, `sablegrit_meta`, `sablegrit_crawl`, `sablegrit_wayback`, `sablegrit_plugin`, `sablegrit_watch_list`, `sablegrit_alerts`, `sablegrit_hybrid`, `sablegrit_investigate`, `sablegrit_graph`, `sablegrit_extract`, `sablegrit_photos`, `sablegrit_batch` |
+| Tools | `sablegrit_stats`, `sablegrit_search`, `sablegrit_lookup`, `sablegrit_resolve`, `sablegrit_verify`, `sablegrit_dossier`, `sablegrit_name`, `sablegrit_web`, `sablegrit_wmn`, `sablegrit_telegram`, `sablegrit_meta`, `sablegrit_crawl`, `sablegrit_wayback`, `sablegrit_plugin`, `sablegrit_watch_list`, `sablegrit_alerts`, `sablegrit_hybrid`, `sablegrit_investigate`, `sablegrit_graph`, `sablegrit_extract`, `sablegrit_photos`, `sablegrit_batch`, `sablegrit_webwatch` |
 | Resources | `sablegrit://stats`, `/sources`, `/watchlist`, `/alerts` |
 | Templates | `sablegrit://dossier/{selector}`, `/graph/`, `/verify/`, `/stix/`, `/misp/` |
 | Prompts | `contradiction_review`, `dossier_sanity`, `identity_hypothesis` |
@@ -72,10 +72,15 @@ respected for page verification); local dump records are never uploaded. With
 selector was confirmed in fetched page text or matched a strong profile; names
 need a second signal and remain leads, not proof.
 
-`sablegrit_hybrid` (`query`, optional `limit` 1-500) runs the offline model-free
-hybrid local search: FTS5 lexical rank + RU/EN concept expansion +
-Cyrillic-Latin transliteration + trigram cosine rerank, returning `hits` with
-`score`, `lexical`, `semantic`, `concepts` and the matched `record`.
+`sablegrit_hybrid` (`query`, optional `limit` 1-500, `model` ONNX path) runs
+the hybrid local search: FTS5 lexical rank + RU/EN concept expansion +
+Cyrillic-Latin transliteration + trigram cosine rerank; with a built `onnx`
+feature and a sentence-embedding model (`model` or env `SABLEGRIT_EMBED_MODEL`,
+vocab from `SABLEGRIT_EMBED_VOCAB` or sibling `vocab.txt`) the top 60
+candidates are additionally reranked by neural cosine (0.5 base + 0.5 cosine),
+adding `neural`, `base_score` and `rerank{enabled,model,candidates,note}`.
+Without a model it gracefully stays model-free. Response: `hits` with `score`,
+`lexical`, `semantic`, `concepts` and the matched `record`.
 
 `sablegrit_investigate` (`query` + optional `mode`, `engines`, `since`, `lang`,
 `region`, `city`, `limit`, `fetch`, `timeout`, `depth` 1-3, `pivots`,
@@ -98,6 +103,16 @@ and optional OCR. `sablegrit_batch` (`input` selector list, optional `kind`
 hybrid/web/investigate, `mode`, `limit`, `fetch`, `timeout`, `max_seconds`,
 `save`, `out` JSONL path, `no_resume`, `max_lines`) processes many selectors
 with resume and returns counts + output path.
+
+`sablegrit_webwatch` (`action`: ls/add/rm/run/alerts/ack, default ls) manages
+open-web monitors stored in `web.db`: `add` takes `selector` plus optional
+`note`, `mode`, `engines` (array), `interval` seconds 60-2592000 (default
+3600), `since`, `lang`, `region`, `city`, `fetch`, `timeout`, `max_seconds`;
+`ls` lists watches with `due`, `next_due_ts`, `seen`, `unread`; `rm` removes by
+`target` id or selector; `run` re-runs due watches (or one `target`);
+`alerts` lists `new_hit` / `tier_up` alerts (`unread`, `limit`), `ack` marks
+one `id` or `all`. Runs are saved to `web.db` and obey the same public-GET,
+rate-limit, robots and CAPTCHA rules as `sablegrit_web`.
 
 ## Safety
 

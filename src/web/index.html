@@ -163,6 +163,10 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
         </div>
         <div id="webout" class="dim" style="margin-top:10px;white-space:normal"></div>
         <div class="dim" style="font-size:10px;margin-top:6px" data-i18n="web_note"></div>
+        <div class="card" style="margin-top:10px">
+          <div class="row"><b data-i18n="webwatch_h"></b><span><button id="webwatchadd" data-i18n="webwatch_add"></button> <button id="webwatchrun" data-i18n="webwatch_run"></button> <button id="webwatchref" title="refresh">↻</button></span></div>
+          <div id="webwatchout" class="dim" style="font-size:11px;margin-top:5px;white-space:normal"></div>
+        </div>
       </section>
     </div>
 
@@ -331,6 +335,8 @@ en:{
  web_tier_T0:'confirmed on page',web_tier_T1:'strong match',web_tier_T2:'probable',web_tier_T3:'weak',
  web_status_ok:'ok',web_status_no_results:'no results',web_status_error:'error',web_status_partial:'partial',web_status_unavailable:'unavailable',web_status_not_selected:'off',web_status_budget_exhausted:'budget',web_status_not_applicable:'n/a',
  log_web:'web «{q}» ({mode})',log_web_done:'web «{q}»: {raw} raw → {shown} shown · T0/T1 {strong} · {ms} ms',
+ webwatch_due:'due',
+ webwatch_h:'Web monitors',webwatch_add:'+ WATCH',webwatch_run:'RUN DUE',webwatch_empty:'No monitors yet: enter a selector above and press + WATCH.',webwatch_off:'not run',webwatch_no_due:'no monitors are due right now',webwatch_summary:'checked {n} · new alerts {a} · {ms} ms',webwatch_alert_new:'NEW',webwatch_alert_tier:'TIER UP',webwatch_alerts_h:'alerts',webwatch_ack_all:'ACK',webwatch_rm:'×',webwatch_seen:'seen',webwatch_unread:'unread',webwatch_err:'monitor error',
  node_h:'Node',node_click:'click a node in the graph',drop_overlay:'DROP FILE'
 },
 ru:{
@@ -406,6 +412,8 @@ ru:{
  web_tier_T0:'подтверждено на странице',web_tier_T1:'сильное совпадение',web_tier_T2:'вероятно',web_tier_T3:'слабо',
  web_status_ok:'ok',web_status_no_results:'нет результатов',web_status_error:'ошибка',web_status_partial:'частично',web_status_unavailable:'недоступен',web_status_not_selected:'выкл',web_status_budget_exhausted:'бюджет',web_status_not_applicable:'н/д',
  log_web:'веб «{q}» ({mode})',log_web_done:'веб «{q}»: сырых {raw} → показано {shown} · T0/T1 {strong} · {ms} мс',
+ webwatch_due:'пора',
+ webwatch_h:'Веб-мониторы',webwatch_add:'+ СЛЕДИТЬ',webwatch_run:'ПРОВЕРИТЬ',webwatch_empty:'Мониторов пока нет: введи селектор выше и нажми + СЛЕДИТЬ.',webwatch_off:'не запускался',webwatch_no_due:'сейчас нет мониторов к проверке',webwatch_summary:'проверено {n} · новых алертов {a} · {ms} мс',webwatch_alert_new:'НОВОЕ',webwatch_alert_tier:'TIER UP',webwatch_alerts_h:'алерты',webwatch_ack_all:'ПРОЧИТАНО',webwatch_rm:'×',webwatch_seen:'видел',webwatch_unread:'непрочит.',webwatch_err:'ошибка монитора',
  node_h:'Узел',node_click:'кликни по узлу графа',drop_overlay:'БРОСЬ ФАЙЛ СЮДА'
 }};
 const EXAMPLES={
@@ -444,6 +452,7 @@ function switchTab(name){
   for(const tab of TABS)$('panel-'+tab).style.display=tab===name?'':'none';
   if(name==='watch')loadWatch();
   if(name==='web'&&!webCatalog.length)loadWebEngines();
+  if(name==='web')loadWebWatch();
 }
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));
 
@@ -843,6 +852,56 @@ $('webout').addEventListener('click',e=>{
   }
 });
 
+/* ---- web monitors ---- */
+let webWatchData={watches:[],alerts:[]};
+async function loadWebWatch(){
+  try{
+    const [ls,al]=await Promise.all([api('/api/webwatch?action=ls'),api('/api/webwatch?action=alerts&unread=1&limit=20')]);
+    webWatchData={watches:ls.watches||[],alerts:al.alerts||[]};
+    renderWebWatch();
+  }catch(e){}
+}
+function renderWebWatch(){
+  const box=$('webwatchout');if(!box)return;
+  const d=webWatchData;
+  if(!d.watches.length&&!d.alerts.length){box.innerHTML='<span class="dim">'+esc(t('webwatch_empty'))+'</span>';return;}
+  let h='';
+  h+=d.alerts.map(a=>`<div class="ctx"><span class="badge ${a.severity==='high'?'tier-T0':'tier-T2'}">${esc(a.kind==='tier_up'?t('webwatch_alert_tier'):t('webwatch_alert_new'))} ${esc(a.tier||'')}</span> <a href="${esc(a.url||'#')}" target="_blank" rel="noreferrer">${esc(a.title||a.url||'')}</a> <span class="dim">${esc(a.selector||'')}</span> <button data-w="ack" data-id="${a.id}">${esc(t('webwatch_ack_all'))}</button></div>`).join('');
+  h+=d.watches.map(w=>`<div class="ctx"><span class="pill ${w.unread?'on':''}">#${w.id} ${esc(w.selector)}</span> <span class="dim">${esc(w.last_status||t('webwatch_off'))}${w.last_hits!=null?' · '+w.last_hits:''} · ${esc(t('webwatch_seen'))} ${w.seen??0}${w.unread?' · '+esc(t('webwatch_unread'))+' '+w.unread:''}${w.due?' · '+esc(t('webwatch_due')):''}${w.last_status==='error'?' · '+esc(t('webwatch_err')):''}</span> <button data-w="rm" data-id="${esc(w.selector)}">${esc(t('webwatch_rm'))}</button></div>`).join('');
+  box.innerHTML=h;
+}
+async function addWebWatch(){
+  const q=String($('webq').value||'').trim().replace(/^web\s*:\s*/i,'');
+  if(!q){log(t('web_required'),'w');return;}
+  const qs=new URLSearchParams({action:'add',selector:q,mode:$('webmode').value||'balanced'});
+  const since=$('websince').value.trim(),city=$('webcity').value.trim();
+  if(since)qs.set('since',since);
+  if(city)qs.set('city',city);
+  if(webEngs.size)qs.set('engines',Array.from(webEngs).join(','));
+  try{const r=await api('/api/webwatch?'+qs.toString());log('watch #'+(r.id??'')+' '+(r.selector||q));await loadWebWatch();}catch(e){log(String(e),'e');}
+}
+async function runWebWatch(){
+  try{
+    $('webwatchrun').disabled=true;
+    const r=await api('/api/webwatch?action=run');
+    if(r.checked)log(t('webwatch_summary',{n:r.checked,a:r.alerts_created??0,ms:r.elapsed_ms??0}));
+    else log(t('webwatch_no_due'));
+  }catch(e){log(String(e),'e');}
+  finally{$('webwatchrun').disabled=false;await loadWebWatch();}
+}
+$('webwatchadd').onclick=()=>addWebWatch();
+$('webwatchref').onclick=()=>loadWebWatch();
+$('webwatchrun').onclick=()=>runWebWatch();
+$('webwatchout').addEventListener('click',async e=>{
+  const el=e.target.closest('[data-w]');if(!el)return;
+  const act=el.dataset.w;
+  try{
+    if(act==='ack')await api('/api/webwatch?action=ack&id='+encodeURIComponent(el.dataset.id));
+    else if(act==='rm')await api('/api/webwatch?action=rm&target='+encodeURIComponent(el.dataset.id));
+    await loadWebWatch();
+  }catch(err){log(String(err),'e');}
+});
+
 /* ---- export: STIX / MISP / PDF ---- */
 $('stixgo').onclick=async()=>{const sel=$('q').value.trim();if(!sel)return log(t('nothing_selected'),'w');try{const d=await api('/api/stix?sel='+encodeURIComponent(sel));const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='sablegrit-'+sel.replace(/[^a-z0-9]+/gi,'-')+'.stix.json';a.click();URL.revokeObjectURL(a.href);$('stixout').textContent=d.objects.length+' objects';}catch(e){log(String(e),'e');}};
 $('mispgo').onclick=async()=>{const sel=$('q').value.trim();if(!sel)return log(t('nothing_selected'),'w');try{const d=await api('/api/misp?sel='+encodeURIComponent(sel));const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='sablegrit-'+sel.replace(/[^a-z0-9]+/gi,'-')+'.misp.json';a.click();URL.revokeObjectURL(a.href);$('stixout').textContent=d.Event.Attribute.length+' attributes';}catch(e){log(String(e),'e');}};
@@ -895,7 +954,7 @@ function applyLang(){
   document.querySelectorAll('[data-i18n]').forEach(el=>{el.textContent=t(el.dataset.i18n);});
   document.querySelectorAll('[data-i18n-ph]').forEach(el=>{el.placeholder=t(el.dataset.i18nPh);});
   document.querySelectorAll('[data-i18n-title]').forEach(el=>{el.title=t(el.dataset.i18nTitle);});
-  renderStats();renderClusters(lastClusters);renderTimeline(lastTimeline);renderSearch();renderName();renderWebEngines();renderWeb();renderDbs();renderPlugins();renderWatch();
+  renderStats();renderClusters(lastClusters);renderTimeline(lastTimeline);renderSearch();renderName();renderWebEngines();renderWeb();renderWebWatch();renderDbs();renderPlugins();renderWatch();
 }
 $('lang').onchange=()=>{LANG=$('lang').value;localStorage.setItem('sg_lang',LANG);applyLang();};
 applyLang();refreshStats();setInterval(refreshStats,15000);loadDbs();loadPlugins();loadWatch();loadWebEngines();

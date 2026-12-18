@@ -6,9 +6,10 @@
 
 Локальный OSINT-движок: индексируешь собственные слитые дампы и документы
 (PDF/ZIP/DOCX/OCR), ищешь по ним за миллисекунды, тянешь метаданные из медиа,
-сводишь найденное в досье. В 0.3.0 добавлены федеративный веб-поиск с
-проверкой страниц и архивом `web.db`, обход пивотов, гибридный поиск,
-графовая аналитика, фото-пайплайн и батч-прогоны. Индекс и всё собранное живут
+сводишь найденное в досье. В 0.4.0 добавлены федеративный веб-поиск с
+проверкой страниц и архивом `web.db`, обход пивотов, открытый веб-мониторинг
+с алертами, гибридный поиск с опциональным ONNX-реранкером, графовая
+аналитика, фото-пайплайн и батч-прогоны. Индекс и всё собранное живут
 на твоём диске; сетевые модули — только явный пассивный публичный GET,
 содержимое дампов наружу не уходит.
 
@@ -34,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/instal
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.3.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.4.0 mcp
 ```
 
 MCP-сервер подключается одной командой (Claude Code):
@@ -47,7 +48,7 @@ claude mcp add sablegrit -- sablegrit mcp --db "$HOME/sablegrit.db"
 как `io.github.MyNameIsNikki/sablegrit` — без своего бинаря, только Docker:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.3.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.4.0 mcp
 ```
 
 Подробности для Claude Desktop, VS Code и Cursor — в [docs/MCP.md](MCP.md).
@@ -409,10 +410,36 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   JSONL, `--no-resume`, `--max-lines`) в `hybrid|web|investigate` с JSONL-
   результатом и итогом; MCP `sablegrit_batch`.
 - **API**: `GET /api/hybrid`, `/api/investigate`, `/api/graph?sel=&hops=&format=`,
-  `/api/webdb?action=history|search|entity|docs|stats|prune&…`.
-- **MCP**: 22 read-only tools — добавлены `sablegrit_hybrid`,
-  `sablegrit_investigate`, `sablegrit_graph`, `sablegrit_extract`,
-  `sablegrit_photos`, `sablegrit_batch`.
+  `/api/webdb?action=history|search|entity|docs|stats|prune&…`, `/api/webwatch?action=ls|add|rm|run|alerts|ack&…`.
+- **MCP**: 24 read-only tools — `sablegrit_webwatch` (веб-мониторы) и
+  `model` у `sablegrit_hybrid`.
+
+**Волна 20 — веб-мониторинг и ONNX-реранкер (0.4.0)**
+
+- **`webwatch`** (таблицы в `web.db`: `web_watches`, `web_watch_seen`,
+  `web_watch_alerts`):
+  - `add <selector>` с `--note`, `--mode`, `--engines`, `--interval` (60–2592000 с,
+    по умолчанию 3600), `--since/--lang/--region/--city`, `--fetch/--timeout/--max-seconds`;
+    upsert по селектору.
+  - `ls [--json]` — мониторы, `due`, `next_due_ts`, `seen`, `unread`;
+    `rm <id|selector>`; `run [target] [--force] [--json]` — прогон due-мониторов
+    (или указанного/всех с `--force`): результат сохраняется в `web.db`,
+    диффы по каноническим URL дают алерты `new_hit` (severity high для T0/T1,
+    medium для T2, info для T3) и `tier_up` (повышение уровня совпадения);
+    `alerts [--unread] [--limit]`, `ack <id>|--all`.
+  - Мониторы видны в дашборде (WEB-вкладка, карточка «Мониторы»: добавить,
+    запустить, алерты, «прочитано», удалить), API `GET/POST /api/webwatch`
+    (`action=ls|add|rm|run|alerts|ack`), MCP `sablegrit_webwatch`.
+  - Те же правила, что у `web`: публичные GET, robots.txt, лимиты и дедлайн,
+    капча не обходится, наружу уходит только селектор.
+- **ONNX-реранкер `hybrid`**: при сборке с `--features onnx` и модели
+  sentence-embeddings (`--model` или `SABLEGRIT_EMBED_MODEL`, словарь
+  `SABLEGRIT_EMBED_VOCAB` или `vocab.txt` рядом) top-60 кандидатов
+  переранжируются по косинусу нейро-эмбеддингов (0.5·base + 0.5·cosine);
+  в ответе появляются `neural`, `base_score`, `rerank{enabled,model,candidates,note}`.
+  Без фичи/модели поиск остаётся полностью офлайн и без моделей (graceful note).
+  MCP `sablegrit_hybrid` получил аргумент `model`.
+- **MCP**: 24 read-only tools (добавлен `sablegrit_webwatch`).
 
 ## Сборка
 
@@ -527,6 +554,10 @@ sablegrit --db leaks.db ingest ./документы --source docs --ocr
 sablegrit --db leaks.db extract report.pdf --json
 sablegrit --db leaks.db photos ./фото --geojson places.geojson --html map.html
 sablegrit --db leaks.db batch selectors.txt --kind investigate --out results.jsonl
+sablegrit --db leaks.db webwatch add username:bobby --engines github,bluesky --interval 3600
+sablegrit --db leaks.db webwatch run --json
+sablegrit --db leaks.db webwatch alerts --unread
+sablegrit --db leaks.db hybrid "утечка пароль" --model models/minilm.onnx --json
 
 # локальный dashboard
 sablegrit --db leaks.db serve --port 6767
@@ -590,7 +621,9 @@ src/
   netrank.rs   RRF-слияние, дедупликация, доверие источников
   netsearch.rs оркестрация веб-поиска, проверка страниц, фасеты, пивоты
   webindex.rs  web.db: прогоны, хиты, снимки, сущности, FTS5
-  mcp.rs       MCP-сервер: stdio + POST /mcp, 22 read-only tools
+  webwatch.rs  веб-мониторы: расписание, диффы хитов, алерты new_hit/tier_up
+  rerank.rs    опциональный ONNX-реранкер (эмбеддинги + WordPiece) для hybrid
+  mcp.rs       MCP-сервер: stdio + POST /mcp, 24 read-only tools
   watch.rs     watchlist и алерты по изменениям индекса
   tui.rs       терминальный дашборд (ratatui)
   telegram.rs  публичный t.me профиль/канал
@@ -641,10 +674,10 @@ src/
   и собственный proxy-пул вместо одного прокси.
 - Детектор лиц (YuNet) перед эмбеддингом: сейчас берётся центр-кроп кадра.
 - Экспорт: MISP push в живой инстанс, OpenCTI, PDF-отчёт по делу с вложениями.
-- Веб-мониторинг: дифференциальный watch по `web.db` с вебхуками и
-  расписанием (сейчас есть `watch` по локальному индексу и `batch`).
-- ONNX-эмбеддинги в `hybrid` для семантического реранкера top-N (сейчас
-  гибрид полностью офлайновый и без моделей).
+- Веб-мониторинг: вебхуки и внешний планировщик (`webwatch run` пока запускается
+  вручную/из cron; расписание — по `next_due_ts`).
+- ONNX-эмбеддинги: детектор лиц YuNet и готовые модели в поставке — сейчас
+  модель для реранкера подключается отдельно.
 
 ## Лицензия
 

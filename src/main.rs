@@ -25,6 +25,7 @@ mod pdf;
 mod photos;
 mod plugins;
 mod report;
+mod rerank;
 mod resolve;
 mod search;
 mod store;
@@ -33,6 +34,7 @@ mod tui;
 mod verify;
 mod watch;
 mod webindex;
+mod webwatch;
 mod wmn;
 
 #[cfg(feature = "onnx")]
@@ -521,6 +523,13 @@ enum Cmd {
         cmd: WebdbCmd,
     },
 
+    /// Web monitoring: watch open-web selectors on an interval, keep a seen-hits
+    /// baseline in web.db, and alert on new hits or match-tier upgrades.
+    Webwatch {
+        #[command(subcommand)]
+        cmd: WebwatchCmd,
+    },
+
     /// Hybrid local search: strong lexical search + RU/EN concept expansion +
     /// character-trigram cosine rerank (translit-aware, offline, model-free).
     Hybrid {
@@ -530,6 +539,9 @@ enum Cmd {
         /// Maximum hits (1..=500).
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// Optional sentence-embedding ONNX model for neural rerank (needs --features onnx).
+        #[arg(long)]
+        model: Option<PathBuf>,
         /// Print raw JSON.
         #[arg(long)]
         json: bool,
@@ -632,6 +644,71 @@ enum WebdbCmd {
     Prune {
         #[arg(long, default_value_t = 180)]
         days: u32,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum WebwatchCmd {
+    /// Watch a selector on an interval (public GET searches, saved to web.db).
+    Add {
+        selector: String,
+        #[arg(long)]
+        note: Option<String>,
+        /// Search budget: fast, balanced or deep.
+        #[arg(long, default_value = "balanced")]
+        mode: String,
+        /// Comma-separated connector ids (default: all available).
+        #[arg(long)]
+        engines: Option<String>,
+        /// Minimum seconds between due runs (60..2592000).
+        #[arg(long, default_value_t = 3600)]
+        interval: u64,
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        lang: Option<String>,
+        #[arg(long)]
+        region: Option<String>,
+        #[arg(long)]
+        city: Option<String>,
+        #[arg(long)]
+        fetch: Option<usize>,
+        #[arg(long)]
+        timeout: Option<u64>,
+        #[arg(long)]
+        max_seconds: Option<u64>,
+    },
+    /// List watched selectors, due status and unread alert counts.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop watching by id or selector.
+    Rm { target: String },
+    /// Run due watches (or one id/selector; --force runs all regardless of due).
+    Run {
+        target: Option<String>,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List web alerts (new hits and tier upgrades).
+    Alerts {
+        #[arg(long)]
+        unread: bool,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Acknowledge one alert by id, or all unread with --all.
+    Ack {
+        id: Option<i64>,
+        #[arg(long)]
+        all: bool,
         #[arg(long)]
         json: bool,
     },
@@ -1603,9 +1680,9 @@ fn real_main() -> Result<()> {
             run_web_cmd(&cli.db, WebArgs { query, mode, deep, engines, since, lang, region, limit, city, fetch, timeout, max_seconds, proxy, save, json })?;
         }
 
-        Cmd::Hybrid { query, limit, json } => {
+        Cmd::Hybrid { query, limit, model, json } => {
             let q = query.join(" ");
-            let v = hybrid::hybrid_search(&store, &q, limit)?;
+            let v = hybrid::hybrid_search_model(&store, &q, limit, model.as_deref())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
@@ -1848,6 +1925,127 @@ fn real_main() -> Result<()> {
                             days,
                             v["cutoff"].as_str().unwrap_or("")
                         );
+                    }
+                }
+            }
+        }
+
+        Cmd::Webwatch { cmd } => {
+            let path = webindex::default_path(&cli.db);
+            match cmd {
+                WebwatchCmd::Add { selector, note, mode, engines, interval, since, lang, region, city, fetch, timeout, max_seconds } => {
+                    let opts = webwatch::WatchOpts {
+                        note,
+                        mode,
+                        engines: engines
+                            .unwrap_or_default()
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect(),
+                        since,
+                        lang,
+                        region,
+                        city,
+                        interval_secs: interval,
+                        fetch,
+                        timeout,
+                        max_seconds,
+                    };
+                    let v = webwatch::add(&path, &selector, &opts)?;
+                    println!(
+                        "[+] {} webwatch #{}: {} (interval {} s)",
+                        if v["created"].as_bool() == Some(true) { "добавлен" } else { "обновлён" },
+                        v["id"],
+                        v["selector"].as_str().unwrap_or(""),
+                        v["interval_secs"]
+                    );
+                }
+                WebwatchCmd::Ls { json } => {
+                    let v = webwatch::list(&path)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        let items = v["watches"].as_array().cloned().unwrap_or_default();
+                        if items.is_empty() {
+                            println!("[=] webwatch пуст — webwatch add <selector>");
+                        }
+                        for w in items {
+                            println!(
+                                "  #{:<3} {:<34} {} · due={} · unread={} · seen={} · last={}",
+                                w["id"], w["selector"].as_str().unwrap_or(""), w["mode"].as_str().unwrap_or(""),
+                                w["due"], w["unread"], w["seen"], w["last_status"].as_str().unwrap_or("never")
+                            );
+                        }
+                        println!("[=] watched: {}, due: {}, unread alerts: {}", v["count"], v["due"], v["unread"]);
+                    }
+                }
+                WebwatchCmd::Rm { target } => {
+                    let v = webwatch::remove(&path, &target)?;
+                    println!(
+                        "[{}] webwatch remove {} -> removed={}",
+                        if v["removed"].as_bool() == Some(true) { "+" } else { "=" },
+                        target,
+                        v["removed"]
+                    );
+                }
+                WebwatchCmd::Run { target, force, json } => {
+                    let v = webwatch::run(&path, target.as_deref(), force)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!(
+                            "[=] webwatch run: проверено {}, новых алертов {}, ошибок {}, {} мс",
+                            v["checked"], v["alerts_created"], v["errors"].as_array().map(|a| a.len()).unwrap_or(0), v["elapsed_ms"]
+                        );
+                        for w in v["watches"].as_array().into_iter().flatten() {
+                            println!(
+                                "  #{} {} · {} · hits={} new={} tier_up={} gone={} {} мс",
+                                w["id"], w["selector"].as_str().unwrap_or(""), w["status"].as_str().unwrap_or("?"),
+                                w["hits"], w["new"], w["tier_up"], w["gone"], w["elapsed_ms"]
+                            );
+                            if let Some(err) = w["error"].as_str() {
+                                println!("    ошибка: {err}");
+                            }
+                            for a in w["alerts"].as_array().into_iter().flatten() {
+                                println!(
+                                    "    ! {} [{}] {} {} {}",
+                                    a["kind"].as_str().unwrap_or(""),
+                                    a["severity"].as_str().unwrap_or(""),
+                                    a["tier"].as_str().unwrap_or(""),
+                                    a["title"].as_str().unwrap_or(""),
+                                    a["url"].as_str().unwrap_or("")
+                                );
+                            }
+                        }
+                    }
+                }
+                WebwatchCmd::Alerts { unread, limit, json } => {
+                    let v = webwatch::alerts(&path, unread, limit)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        let items = v["alerts"].as_array().cloned().unwrap_or_default();
+                        if items.is_empty() {
+                            println!("[=] веб-алертов нет");
+                        }
+                        for a in items {
+                            println!(
+                                "  #{} {} {} [{}] {} · {} · {}",
+                                a["id"], if a["ack"].as_bool() == Some(true) { " " } else { "*" },
+                                a["kind"].as_str().unwrap_or(""), a["tier"].as_str().unwrap_or(""),
+                                a["selector"].as_str().unwrap_or(""), a["title"].as_str().unwrap_or(""), a["url"].as_str().unwrap_or("")
+                            );
+                        }
+                        println!("[=] alerts: {}, unread: {}", v["count"], v["unread"]);
+                    }
+                }
+                WebwatchCmd::Ack { id, all, json } => {
+                    let v = webwatch::ack(&path, id, all)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[=] подтверждено: {}, осталось непрочитанных: {}", v["acked"], v["unread"]);
                     }
                 }
             }
