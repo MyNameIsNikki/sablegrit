@@ -6,7 +6,7 @@
 
 Локальный OSINT-движок: индексируешь собственные слитые дампы и документы
 (PDF/ZIP/DOCX/OCR), ищешь по ним за миллисекунды, тянешь метаданные из медиа,
-сводишь найденное в досье. В 0.4.0 добавлены федеративный веб-поиск с
+сводишь найденное в досье. В 0.5.0 добавлены доставка алертов (webhook/Telegram/exec), локальный демон `watchd`, очередь задач `jobs` в `web.db`, архиватор публичных Telegram-каналов `tgcrawl`, сохранение обхода сайтов в `web.db`, MCP `webdb` и композитный `recon`; ранее — федеративный веб-поиск с
 проверкой страниц и архивом `web.db`, обход пивотов, открытый веб-мониторинг
 с алертами, гибридный поиск с опциональным ONNX-реранкером, графовая
 аналитика, фото-пайплайн и батч-прогоны. Индекс и всё собранное живут
@@ -35,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/instal
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.4.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.5.0 mcp
 ```
 
 MCP-сервер подключается одной командой (Claude Code):
@@ -48,7 +48,7 @@ claude mcp add sablegrit -- sablegrit mcp --db "$HOME/sablegrit.db"
 как `io.github.MyNameIsNikki/sablegrit` — без своего бинаря, только Docker:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.4.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.5.0 mcp
 ```
 
 Подробности для Claude Desktop, VS Code и Cursor — в [docs/MCP.md](MCP.md).
@@ -410,9 +410,11 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   JSONL, `--no-resume`, `--max-lines`) в `hybrid|web|investigate` с JSONL-
   результатом и итогом; MCP `sablegrit_batch`.
 - **API**: `GET /api/hybrid`, `/api/investigate`, `/api/graph?sel=&hops=&format=`,
-  `/api/webdb?action=history|search|entity|docs|stats|prune&…`, `/api/webwatch?action=ls|add|rm|run|alerts|ack&…`.
-- **MCP**: 24 read-only tools — `sablegrit_webwatch` (веб-мониторы) и
-  `model` у `sablegrit_hybrid`.
+  `/api/webdb?action=history|search|entity|docs|stats|prune&…`, `/api/webwatch?action=ls|add|rm|run|alerts|ack|deliver|delivery&…`,
+  `/api/jobs?action=ls|add|show|cancel|run|summary&…`, `/api/tgcrawl?target=&pages=&per_page=&save=`.
+- **MCP**: 28 read-only tools — `sablegrit_webwatch` (веб-мониторы),
+  `sablegrit_webdb`, `sablegrit_tgcrawl`, `sablegrit_jobs`, `sablegrit_notify`,
+  `sablegrit_recon` и `model` у `sablegrit_hybrid`.
 
 **Волна 20 — веб-мониторинг и ONNX-реранкер (0.4.0)**
 
@@ -439,7 +441,42 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   в ответе появляются `neural`, `base_score`, `rerank{enabled,model,candidates,note}`.
   Без фичи/модели поиск остаётся полностью офлайн и без моделей (graceful note).
   MCP `sablegrit_hybrid` получил аргумент `model`.
-- **MCP**: 24 read-only tools (добавлен `sablegrit_webwatch`).
+- **MCP**: 28 read-only tools (в волне 20 добавлен `sablegrit_webwatch`).
+
+**Волна 21 — алерты наружу, watchd, очередь задач, Telegram-архив и recon (0.5.0)**
+
+- **Доставка алертов (`webwatch deliver` / `sablegrit_notify`)**: каналы
+  включаются только через окружение — `SABLEGRIT_WEBHOOK_URL` (JSON POST),
+  `SABLEGRIT_TG_BOT_TOKEN` + `SABLEGRIT_TG_CHAT_ID` (Telegram sendMessage),
+  `SABLEGRIT_ALERT_EXEC` (локальная команда; JSON алерта в `$SABLEGRIT_ALERT`
+  и на stdin). Учёт доставок — таблица `web_deliveries` в `web.db` (по паре
+  alert+channel, попытки, последняя ошибка, до 5 ретраев; `--retry` сбрасывает
+  счётчик). `webwatch run` автоматически доставляет новые алерты, если каналы
+  настроены; без настроенных каналов наружу ничего не уходит.
+- **`watchd`** — локальный цикл планировщика: `--interval` (≥5 с), `--once`
+  (один тик для cron / Планировщика задач Windows), `--max-ticks`, `--jobs-max`,
+  `--skip-watch`, `--skip-jobs`, `--force`. За тик: due-мониторы + доставка,
+  затем разбор очереди `jobs`.
+- **Очередь задач `jobs`** (таблица `jobs` в `web.db`): виды `web`,
+  `investigate`, `hybrid`, `tgcrawl`, `sitecrawl`; `jobs add <kind> key=value…`,
+  `jobs ls [--status]`, `jobs show <id>`, `jobs cancel <id>`, `jobs run [--max]`
+  (0 = все queued). Статусы queued/running/done/error/cancelled, результаты и
+  ошибки сохраняются; API `/api/jobs`, MCP `sablegrit_jobs`.
+- **Архив публичных Telegram-каналов `tgcrawl <channel>`**: пагинация
+  `t.me/s/<channel>?before=<id>` (`--pages` 1..20, `--per-page` 1..100), посты с
+  датами/просмотрами, `--save` пишет полные тексты в `web.db` как документы с
+  сущностями (FTS). API `/api/tgcrawl`, MCP `sablegrit_tgcrawl`. Только
+  публичные страницы без логина; приватные каналы и инвайты вне области.
+- **Сохранение обхода сайтов**: `crawl <url> --depth N --max-pages M --save`
+  складывает страницы в `web.db` (документы + сущности + FTS) с той же
+  same-origin/robots-политикой; `--save` также умеет `sitecrawl`-задача.
+- **Композитный `sablegrit_recon`** (MCP): веб-поиск с сохранением в `web.db`
+  → сохранённые веб-доказательства по селектору → локальный граф резолва с
+  аналитикой; один вызов вместо трёх.
+- **`webdb` и MCP `sablegrit_webdb`**: история, FTS-поиск по скачанным
+  страницам, сущности, документы, статистика, чистка (`days`).
+- **Прочее**: `webindex::save_pages` (прямая запись страниц/постов в `web.db`
+  с извлечением сущностей и обновлением FTS), 28 MCP-тулов, 77+ тестов.
 
 ## Сборка
 
@@ -557,6 +594,12 @@ sablegrit --db leaks.db batch selectors.txt --kind investigate --out results.jso
 sablegrit --db leaks.db webwatch add username:bobby --engines github,bluesky --interval 3600
 sablegrit --db leaks.db webwatch run --json
 sablegrit --db leaks.db webwatch alerts --unread
+sablegrit --db leaks.db webwatch deliver --json
+sablegrit --db leaks.db watchd --once --json
+sablegrit --db leaks.db tgcrawl durov --pages 2 --save
+sablegrit --db leaks.db crawl https://example.com --depth 1 --max-pages 10 --save
+sablegrit --db leaks.db jobs add web query="torvalds" engines=github mode=fast
+sablegrit --db leaks.db jobs run --json
 sablegrit --db leaks.db hybrid "утечка пароль" --model models/minilm.onnx --json
 
 # локальный dashboard
@@ -623,7 +666,10 @@ src/
   webindex.rs  web.db: прогоны, хиты, снимки, сущности, FTS5
   webwatch.rs  веб-мониторы: расписание, диффы хитов, алерты new_hit/tier_up
   rerank.rs    опциональный ONNX-реранкер (эмбеддинги + WordPiece) для hybrid
-  mcp.rs       MCP-сервер: stdio + POST /mcp, 24 read-only tools
+  notify.rs    доставка алертов: webhook / Telegram / exec, журнал в web.db
+  jobs.rs      очередь задач в web.db (web/investigate/hybrid/tgcrawl/sitecrawl)
+  watchd.rs    локальный цикл: due-мониторы + доставка + jobs
+  mcp.rs       MCP-сервер: stdio + POST /mcp, 28 read-only tools
   watch.rs     watchlist и алерты по изменениям индекса
   tui.rs       терминальный дашборд (ratatui)
   telegram.rs  публичный t.me профиль/канал
@@ -674,10 +720,13 @@ src/
   и собственный proxy-пул вместо одного прокси.
 - Детектор лиц (YuNet) перед эмбеддингом: сейчас берётся центр-кроп кадра.
 - Экспорт: MISP push в живой инстанс, OpenCTI, PDF-отчёт по делу с вложениями.
-- Веб-мониторинг: вебхуки и внешний планировщик (`webwatch run` пока запускается
-  вручную/из cron; расписание — по `next_due_ts`).
-- ONNX-эмбеддинги: детектор лиц YuNet и готовые модели в поставке — сейчас
-  модель для реранкера подключается отдельно.
+- Досье v3: PDF-отчёт с веб-доказательствами, таймлайном и GPS-картой;
+  кросс-резолв `web.db` ↔ локальный дамп.
+- ONNX-эмбеддинги: детектор лиц YuNet перед эмбеддингом, кластеризация лиц по
+  эмбеддингам и готовые модели в поставке — сейчас модель реранкера
+  подключается отдельно.
+- Семантические эмбеддинги для гибридного поиска без ONNX-модели
+  (встроенный bootstrap-вектор / многоязычный индекс).
 
 ## Лицензия
 

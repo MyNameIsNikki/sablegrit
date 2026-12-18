@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use rusqlite::{params, Connection};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::netmatch;
 
@@ -291,6 +291,74 @@ fn json_list(v: Option<&Value>) -> String {
             .join(","),
         _ => String::new(),
     }
+}
+
+/// Persist fetched or archived pages directly into web.db (without a search
+/// run). Each item accepts: url/canonical_url, final_url, domain, title,
+/// snippet, published, http_status, sha256, text. Entities are extracted from
+/// the text automatically; FTS is updated. Returns the number of documents.
+pub fn save_pages(path: &Path, items: &[Value]) -> Result<usize> {
+    let mut conn = open(path)?;
+    let tx = conn.transaction()?;
+    let ts = now_iso();
+    let mut n = 0usize;
+    for it in items {
+        let url = it["url"]
+            .as_str()
+            .or_else(|| it["final_url"].as_str())
+            .or_else(|| it["canonical_url"].as_str())
+            .unwrap_or("")
+            .trim();
+        if url.is_empty() {
+            continue;
+        }
+        let canonical = it["canonical_url"].as_str().unwrap_or(url);
+        let text = it["text"].as_str().unwrap_or("");
+        if text.trim().is_empty() && it.get("text").is_some() {
+            continue;
+        }
+        let domain = it["domain"].as_str().map(|s| s.to_string()).unwrap_or_else(|| {
+            url::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+                .unwrap_or_default()
+        });
+        let sha = it["sha256"].as_str().map(|s| s.to_string()).unwrap_or_else(|| {
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            h.update(text.as_bytes());
+            hex::encode(h.finalize())
+        });
+        let final_title = it["title"].as_str().unwrap_or("");
+        let hit = json!({
+            "url": url,
+            "canonical_url": canonical,
+            "domain": domain,
+            "title": final_title,
+            "snippet": it["snippet"].as_str().unwrap_or(""),
+            "published": it["published"].as_str(),
+        });
+        let mut entities = extract_entities(text);
+        if let Some(h) = crate::netsearch::handle_from_url(url) {
+            entities.push(("username".to_string(), h.to_ascii_lowercase()));
+        }
+        entities.sort();
+        entities.dedup();
+        let page = FetchedPage {
+            canonical_url: canonical.to_string(),
+            final_url: it["final_url"].as_str().unwrap_or(url).to_string(),
+            http_status: it["http_status"].as_u64().unwrap_or(200) as u16,
+            sha256: sha,
+            text: text.to_string(),
+            entities,
+        };
+        let id = upsert_document(&tx, &hit, Some(&page), &ts)?;
+        if id > 0 {
+            n += 1;
+        }
+    }
+    tx.commit()?;
+    Ok(n)
 }
 
 /// Persist one finished search run: query row, connector health, documents,

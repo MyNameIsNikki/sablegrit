@@ -113,7 +113,128 @@ fn between(html: &str, class: &str, end: &str) -> Option<String> {
     Some(tail[..stop].to_string())
 }
 
+/// Archive public channel posts across several `t.me/s/<channel>` pages
+/// (`?before=<id>` pagination), optionally saving them into `web.db` as
+/// full-text documents with entities. Public GET only, polite delay between
+/// pages, no login.
+pub fn archive(
+    target: &str,
+    pages: usize,
+    per_page: usize,
+    web_db: Option<&std::path::Path>,
+) -> Result<Value> {
+    let user = normalize(target)?;
+    let cfg = CrawlConfig {
+        timeout_secs: 20,
+        ..Default::default()
+    };
+    let fetcher = Fetcher::new(&cfg)?;
+    let pages = pages.clamp(1, 20);
+    let per_page = per_page.clamp(1, 100);
+    let mut before: Option<i64> = None;
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut all: Vec<Value> = Vec::new();
+    let mut fetched_pages = 0usize;
+    let mut warnings: Vec<String> = Vec::new();
+    for page in 0..pages {
+        let mut feed = format!("https://t.me/s/{user}");
+        if let Some(b) = before {
+            feed.push_str(&format!("?before={b}"));
+        }
+        let url = url::Url::parse(&feed)?;
+        let body = match fetcher.get(&url) {
+            Ok(f) => String::from_utf8_lossy(&f.body).to_string(),
+            Err(e) => {
+                warnings.push(format!("page {page}: {e}"));
+                break;
+            }
+        };
+        let posts = parse_posts_lim(&body, per_page, 6000);
+        if posts.is_empty() {
+            if page == 0 {
+                warnings.push("no public posts found (channel may be private or empty)".into());
+            }
+            break;
+        }
+        fetched_pages += 1;
+        let mut added = 0usize;
+        let mut min_id: Option<i64> = None;
+        for p in posts {
+            let post_id = p["id"].as_str().unwrap_or("").to_string();
+            if let Some(n) = post_id.rsplit('/').next().and_then(|s| s.parse::<i64>().ok()) {
+                min_id = Some(min_id.map(|m: i64| m.min(n)).unwrap_or(n));
+            }
+            if seen.insert(post_id) {
+                all.push(p);
+                added += 1;
+            }
+        }
+        if added == 0 || min_id.is_none() || min_id == before {
+            break;
+        }
+        before = min_id;
+        if page + 1 < pages {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+    }
+    all.sort_by_key(|p| {
+        p["id"]
+            .as_str()
+            .and_then(|s| s.rsplit('/').next())
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0)
+    });
+    let mut saved = 0usize;
+    let mut save_error: Option<String> = None;
+    if let Some(db) = web_db {
+        let docs: Vec<Value> = all
+            .iter()
+            .map(|p| {
+                let date = p["date"].as_str().unwrap_or("");
+                let t = p["text"].as_str().unwrap_or("");
+                let mut text = String::new();
+                if !date.is_empty() {
+                    text.push_str(&format!("[{date}] "));
+                }
+                text.push_str(t);
+                let short_id = p["id"].as_str().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                json!({
+                    "url": p["url"],
+                    "canonical_url": p["url"],
+                    "domain": "t.me",
+                    "title": format!("Telegram @{user} #{short_id} {date}"),
+                    "snippet": t.chars().take(240).collect::<String>(),
+                    "published": date,
+                    "http_status": 200,
+                    "text": text,
+                })
+            })
+            .collect();
+        match crate::webindex::save_pages(db, &docs) {
+            Ok(n) => saved = n,
+            Err(e) => save_error = Some(format!("{e:#}")),
+        }
+    }
+    Ok(json!({
+        "channel": user,
+        "url": format!("https://t.me/{user}"),
+        "feed": format!("https://t.me/s/{user}"),
+        "pages_fetched": fetched_pages,
+        "count": all.len(),
+        "saved": saved,
+        "save_error": save_error,
+        "warnings": warnings,
+        "posts": all,
+        "source": "t.me public preview",
+        "note": "logged-out public posts only; private channels and hidden members are out of scope",
+    }))
+}
+
 fn parse_posts(html: &str, max: usize) -> Vec<Value> {
+    parse_posts_lim(html, max, 1200)
+}
+
+fn parse_posts_lim(html: &str, max: usize, max_chars: usize) -> Vec<Value> {
     let mut out = Vec::new();
     let chunks: Vec<&str> = html.split("tgme_widget_message_wrap").skip(1).collect();
     for chunk in chunks.into_iter().rev().take(max) {
@@ -154,7 +275,7 @@ fn parse_posts(html: &str, max: usize) -> Vec<Value> {
             "date": date,
             "views": views,
             "media": media,
-            "text": text.chars().take(1200).collect::<String>(),
+            "text": text.chars().take(max_chars).collect::<String>(),
         }));
     }
     out

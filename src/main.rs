@@ -9,6 +9,7 @@ mod face;
 mod graphx;
 mod hybrid;
 mod ingest;
+mod jobs;
 mod mcp;
 mod connectors;
 mod meta;
@@ -21,6 +22,7 @@ mod netplan;
 mod netpivot;
 mod netrank;
 mod netsearch;
+mod notify;
 mod pdf;
 mod photos;
 mod plugins;
@@ -33,6 +35,7 @@ mod telegram;
 mod tui;
 mod verify;
 mod watch;
+mod watchd;
 mod webindex;
 mod webwatch;
 mod wmn;
@@ -195,6 +198,9 @@ enum Cmd {
         /// Optional HTTP proxy, e.g. socks5h://127.0.0.1:9050 for Tor.
         #[arg(long)]
         proxy: Option<String>,
+        /// Save fetched pages into web.db (searchable documents + entities).
+        #[arg(long)]
+        save: bool,
         #[arg(long)]
         json: bool,
     },
@@ -310,6 +316,25 @@ enum Cmd {
         target: String,
         #[arg(long, default_value_t = 12)]
         posts: usize,
+    },
+
+    /// Archive public Telegram channel posts across multiple t.me/s pages
+    /// (public GET only), optionally saving full texts into web.db.
+    Tgcrawl {
+        /// Channel handle, @handle or https://t.me/<channel>.
+        target: String,
+        /// Number of feed pages to fetch (1..20).
+        #[arg(long, default_value_t = 3)]
+        pages: usize,
+        /// Max posts per page (1..100).
+        #[arg(long, default_value_t = 50)]
+        per_page: usize,
+        /// Save posts into web.db as searchable documents with entities.
+        #[arg(long)]
+        save: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Read-only enrichment plugins (crtsh, dns, github, hibp, dorks).
@@ -530,6 +555,42 @@ enum Cmd {
         cmd: WebwatchCmd,
     },
 
+    /// Local watch daemon: run due web monitors on an interval, deliver alerts
+    /// to configured channels (webhook/Telegram/exec), and drain the jobs queue.
+    Watchd {
+        /// Seconds between ticks (min 5).
+        #[arg(long, default_value_t = 60)]
+        interval: u64,
+        /// Run a single tick and exit.
+        #[arg(long)]
+        once: bool,
+        /// Stop after N ticks (0 = keep running unless --once).
+        #[arg(long, default_value_t = 0)]
+        max_ticks: usize,
+        /// Max queued jobs per tick (0 = all queued).
+        #[arg(long, default_value_t = 0)]
+        jobs_max: usize,
+        /// Do not run due web watches (jobs/delivery only).
+        #[arg(long)]
+        skip_watch: bool,
+        /// Do not drain the jobs queue.
+        #[arg(long)]
+        skip_jobs: bool,
+        /// Force all watches regardless of due time.
+        #[arg(long)]
+        force: bool,
+        /// Print JSON summary at exit.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Persistent job queue in web.db: enqueue web/investigate/hybrid/tgcrawl/
+    /// sitecrawl work and run it with `jobs run` or `watchd`.
+    Jobs {
+        #[command(subcommand)]
+        cmd: JobsCmd,
+    },
+
     /// Hybrid local search: strong lexical search + RU/EN concept expansion +
     /// character-trigram cosine rerank (translit-aware, offline, model-free).
     Hybrid {
@@ -709,6 +770,55 @@ enum WebwatchCmd {
         id: Option<i64>,
         #[arg(long)]
         all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Deliver unacknowledged alerts to configured channels (SABLEGRIT_WEBHOOK_URL,
+    /// SABLEGRIT_TG_BOT_TOKEN + SABLEGRIT_TG_CHAT_ID, SABLEGRIT_ALERT_EXEC).
+    Deliver {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Retry alerts that already exhausted their 5 attempts.
+        #[arg(long)]
+        retry: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum JobsCmd {
+    /// Enqueue a job: key=value params, e.g. `jobs add web query="neo" mode=fast`.
+    Add {
+        /// Job kind: web, investigate, hybrid, tgcrawl, sitecrawl.
+        kind: String,
+        /// key=value pairs (numbers and true/false are typed).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        params: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recent jobs and queue counts.
+    Ls {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one job with its result/error.
+    Show {
+        id: i64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel a queued job.
+    Cancel { id: i64 },
+    /// Drain queued jobs (up to --max, 0 = all queued).
+    Run {
+        #[arg(long, default_value_t = 0)]
+        max: usize,
         #[arg(long)]
         json: bool,
     },
@@ -1494,6 +1604,7 @@ fn real_main() -> Result<()> {
             max_pages,
             allow_private,
             proxy,
+            save,
             json,
         } => {
             let cfg = crawl::CrawlConfig {
@@ -1503,7 +1614,13 @@ fn real_main() -> Result<()> {
                 proxy,
                 ..Default::default()
             };
-            let v = crawl::crawl(&url, &cfg)?;
+            let mut v = crawl::crawl(&url, &cfg)?;
+            if save {
+                let pages = v["pages"].as_array().cloned().unwrap_or_default();
+                let wdb = webindex::default_path(&cli.db);
+                let n = webindex::save_pages(&wdb, &pages)?;
+                v["saved"] = serde_json::json!(n);
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
@@ -2048,12 +2165,152 @@ fn real_main() -> Result<()> {
                         println!("[=] подтверждено: {}, осталось непрочитанных: {}", v["acked"], v["unread"]);
                     }
                 }
+                WebwatchCmd::Deliver { limit, retry, json } => {
+                    let v = notify::deliver_pending(&path, limit, retry)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        let ch = v["configured"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                        if ch.is_empty() {
+                            println!("[=] каналы доставки не настроены (SABLEGRIT_WEBHOOK_URL / SABLEGRIT_TG_BOT_TOKEN+SABLEGRIT_TG_CHAT_ID / SABLEGRIT_ALERT_EXEC)");
+                        } else {
+                            println!(
+                                "[=] доставка [{}]: проверено {}, отправлено {}, ошибок {}, в очереди {}",
+                                ch, v["checked"], v["sent"], v["failed"], v["pending"]
+                            );
+                            for r in v["results"].as_array().into_iter().flatten() {
+                                if r["ok"].as_bool() != Some(true) {
+                                    println!("    ! alert #{} {}: {}", r["alert_id"], r["channel"].as_str().unwrap_or(""), r["error"].as_str().unwrap_or(""));
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
         Cmd::Tg { target, posts } => {
             let v = telegram::probe(&target, posts)?;
             println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+
+        Cmd::Tgcrawl { target, pages, per_page, save, json } => {
+            let wdb = webindex::default_path(&cli.db);
+            let v = telegram::archive(&target, pages, per_page, if save { Some(&wdb) } else { None })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!(
+                    "[=] @{}: страниц {}, постов {}, сохранено в web.db {}",
+                    v["channel"].as_str().unwrap_or(""),
+                    v["pages_fetched"], v["count"], v["saved"]
+                );
+                for w in v["warnings"].as_array().into_iter().flatten() {
+                    println!("    [!] {}", w.as_str().unwrap_or(""));
+                }
+                for p in v["posts"].as_array().into_iter().flatten().rev().take(8).collect::<Vec<_>>().into_iter().rev() {
+                    let text = p["text"].as_str().unwrap_or("").replace('\n', " ");
+                    let short: String = text.chars().take(140).collect();
+                    println!("  {} {} · {}", p["date"].as_str().unwrap_or(""), p["url"].as_str().unwrap_or(""), short);
+                }
+            }
+        }
+
+        Cmd::Jobs { cmd } => {
+            let wdb = webindex::default_path(&cli.db);
+            match cmd {
+                JobsCmd::Add { kind, params, json } => {
+                    let mut map = serde_json::Map::new();
+                    for p in &params {
+                        let Some((k, v)) = p.split_once('=') else {
+                            anyhow::bail!("bad param `{p}` (expected key=value)");
+                        };
+                        let val = if v == "true" { serde_json::json!(true) }
+                            else if v == "false" { serde_json::json!(false) }
+                            else if let Ok(n) = v.parse::<i64>() { serde_json::json!(n) }
+                            else { serde_json::json!(v) };
+                        map.insert(k.to_string(), val);
+                    }
+                    let v = jobs::enqueue(&wdb, &kind, serde_json::Value::Object(map))?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[+] job #{} {} → queued (web.db: {})", v["id"], v["kind"].as_str().unwrap_or(""), v["db"].as_str().unwrap_or(""));
+                    }
+                }
+                JobsCmd::Ls { status, limit, json } => {
+                    let v = jobs::list(&wdb, limit, status.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        let items = v["jobs"].as_array().cloned().unwrap_or_default();
+                        if items.is_empty() {
+                            println!("[=] очередь пуста — jobs add <kind> key=value ...");
+                        }
+                        for j in items {
+                            let params = serde_json::to_string(&j["params"]).unwrap_or_default();
+                            let short: String = params.chars().take(60).collect();
+                            println!("  #{:<3} {:<11} {:<9} created={} {}", j["id"], j["kind"].as_str().unwrap_or(""), j["status"].as_str().unwrap_or(""), j["created_ts"], short);
+                            if let Some(e) = j["error"].as_str() {
+                                println!("      ошибка: {e}");
+                            }
+                        }
+                        println!("[=] всего {}, queued {}, running {}, done {}, error {}, cancelled {}", v["total"], v["queued"], v["running"], v["done"], v["error"], v["cancelled"]);
+                    }
+                }
+                JobsCmd::Show { id, json } => {
+                    let v = jobs::get(&wdb, id)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("job #{}: {} [{}]", v["id"], v["kind"].as_str().unwrap_or(""), v["status"].as_str().unwrap_or(""));
+                        if let Some(e) = v["error"].as_str() {
+                            println!("ошибка: {e}");
+                        }
+                        if !v["result"].is_null() {
+                            let s = serde_json::to_string_pretty(&v["result"])?;
+                            let cut: String = s.chars().take(6000).collect();
+                            println!("{cut}");
+                        }
+                    }
+                }
+                JobsCmd::Cancel { id } => {
+                    let v = jobs::cancel(&wdb, id)?;
+                    println!("[{}] job #{} cancelled={}", if v["cancelled"].as_bool() == Some(true) { "+" } else { "=" }, id, v["cancelled"]);
+                }
+                JobsCmd::Run { max, json } => {
+                    let mut store = store;
+                    let v = jobs::run_queue(&mut store, &wdb, max)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[=] jobs run: обработано {}, успешно {}, ошибок {}, {} мс", v["processed"], v["ok"], v["failed"], v["elapsed_ms"]);
+                        for j in v["jobs"].as_array().into_iter().flatten() {
+                            let line = format!("  #{} {} [{}] {} мс", j["id"], j["kind"].as_str().unwrap_or(""), j["status"].as_str().unwrap_or(""), j["elapsed_ms"]);
+                            println!("{line}");
+                            if let Some(e) = j["error"].as_str() {
+                                println!("      ошибка: {e}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Cmd::Watchd { interval, once, max_ticks, jobs_max, skip_watch, skip_jobs, force, json } => {
+            let wdb = webindex::default_path(&cli.db);
+            let opts = watchd::WatchdOpts { interval_secs: interval, once, max_ticks, jobs_max, skip_watch, skip_jobs, force };
+            let mut store = store;
+            let v = watchd::daemon(&mut store, &wdb, &opts)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!(
+                    "[=] watchd: тиков {}, алертов {}, доставлено {}, задач {}, {} мс; каналы: {}",
+                    v["ticks"], v["alerts_created"], v["alerts_delivered"], v["jobs_processed"], v["elapsed_ms"],
+                    v["channels"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).filter(|s| !s.is_empty()).unwrap_or_else(|| "нет".into())
+                );
+            }
         }
 
         Cmd::Plugin { cmd } => match cmd {

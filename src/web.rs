@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 
 use crate::crawl::{self, CrawlConfig};
-use crate::{graphx, hybrid, netpivot};
+use crate::{graphx, hybrid, jobs, netpivot, notify};
 use crate::models::Kind;
 use crate::store::Store;
 use crate::{audit, connectors, consent, engines, evidence, face, ingest, mcp, meta, misp, namefind, netplan, netsearch, pdf, plugins, report, resolve, telegram, verify, watch, webindex, webwatch, wmn};
@@ -209,6 +209,8 @@ pub fn run(store: Store, db_path: PathBuf, host: String, port: u16) -> Result<()
         .route("/api/web/engines", get(web_engines))
         .route("/api/webdb", get(webdb_get))
         .route("/api/webwatch", get(webwatch_get))
+        .route("/api/tgcrawl", get(tgcrawl_get))
+        .route("/api/jobs", get(jobs_get))
         .route("/api/hybrid", get(hybrid_get))
         .route("/api/investigate", get(investigate_get))
         .route("/api/graph", get(graph_get))
@@ -785,6 +787,8 @@ struct WebwatchQ {
     id: Option<i64>,
     #[serde(default)]
     all: Option<u8>,
+    #[serde(default)]
+    retry: Option<u8>,
 }
 
 async fn webwatch_get(State(state): State<AppState>, Query(q): Query<WebwatchQ>) -> ApiResult {
@@ -819,7 +823,147 @@ async fn webwatch_get(State(state): State<AppState>, Query(q): Query<WebwatchQ>)
                 .await
                 .map_err(|e| ApiError::bad(format!("task: {e}")))??
         }
+        "deliver" => notify::deliver_pending(&wdb, limit, q.retry.unwrap_or(0) != 0)?,
+        "delivery" => notify::status(&wdb, limit)?,
         _ => webwatch::list(&wdb)?,
+    };
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct TgcrawlQ {
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    pages: Option<usize>,
+    #[serde(default)]
+    per_page: Option<usize>,
+    #[serde(default)]
+    save: Option<u8>,
+}
+
+async fn tgcrawl_get(State(state): State<AppState>, Query(q): Query<TgcrawlQ>) -> ApiResult {
+    let wdb = webindex::default_path(&state.db_path);
+    let target = q.target.unwrap_or_default();
+    if target.trim().is_empty() {
+        return Err(ApiError::bad("target is required (channel handle or t.me URL)"));
+    }
+    let pages = q.pages.unwrap_or(3).clamp(1, 20);
+    let per_page = q.per_page.unwrap_or(50).clamp(1, 100);
+    let save = q.save.unwrap_or(1) != 0;
+    let v = tokio::task::spawn_blocking(move || {
+        telegram::archive(&target, pages, per_page, if save { Some(&wdb) } else { None })
+    })
+    .await
+    .map_err(|e| ApiError::bad(format!("task: {e}")))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct JobsQ {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    id: Option<i64>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    engines: Option<String>,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    city: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    fetch: Option<usize>,
+    #[serde(default)]
+    timeout: Option<u64>,
+    #[serde(default)]
+    max_seconds: Option<u64>,
+    #[serde(default)]
+    pages: Option<usize>,
+    #[serde(default)]
+    per_page: Option<usize>,
+    #[serde(default)]
+    max_pages: Option<usize>,
+    #[serde(default)]
+    depth: Option<usize>,
+    #[serde(default)]
+    save: Option<u8>,
+    #[serde(default)]
+    max: Option<usize>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+async fn jobs_get(State(state): State<AppState>, Query(q): Query<JobsQ>) -> ApiResult {
+    let wdb = webindex::default_path(&state.db_path);
+    let action = q.action.clone().unwrap_or_else(|| "ls".into());
+    let v = match action.as_str() {
+        "add" => {
+            let kind = q.kind.clone().unwrap_or_default();
+            let mut map = serde_json::Map::new();
+            let mut put = |k: &str, v: Option<Value>| {
+                if let Some(v) = v {
+                    if !v.is_null() {
+                        map.insert(k.into(), v);
+                    }
+                }
+            };
+            put("query", q.query.clone().map(Value::String));
+            put("target", q.target.clone().map(Value::String));
+            put("url", q.url.clone().map(Value::String));
+            put("mode", q.mode.clone().map(Value::String));
+            put("engines", q.engines.clone().map(Value::String));
+            put("since", q.since.clone().map(Value::String));
+            put("lang", q.lang.clone().map(Value::String));
+            put("region", q.region.clone().map(Value::String));
+            put("city", q.city.clone().map(Value::String));
+            put("limit", q.limit.map(|x| json!(x)));
+            put("fetch", q.fetch.map(|x| json!(x)));
+            put("timeout", q.timeout.map(|x| json!(x)));
+            put("max_seconds", q.max_seconds.map(|x| json!(x)));
+            put("pages", q.pages.map(|x| json!(x)));
+            put("per_page", q.per_page.map(|x| json!(x)));
+            put("max_pages", q.max_pages.map(|x| json!(x)));
+            put("depth", q.depth.map(|x| json!(x)));
+            put("save", q.save.map(|x| json!(x != 0)));
+            jobs::enqueue(&wdb, &kind, Value::Object(map))?
+        }
+        "show" => {
+            let id = q.id.ok_or_else(|| ApiError::bad("id is required"))?;
+            jobs::get(&wdb, id)?
+        }
+        "cancel" => {
+            let id = q.id.ok_or_else(|| ApiError::bad("id is required"))?;
+            jobs::cancel(&wdb, id)?
+        }
+        "run" => {
+            let max = q.max.unwrap_or(0);
+            let arc = state.db.clone();
+            let wdb2 = wdb.clone();
+            tokio::task::spawn_blocking(move || -> Result<Value> {
+                let mut store = arc.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+                jobs::run_queue(&mut store, &wdb2, max)
+            })
+            .await
+            .map_err(|e| ApiError::bad(format!("task: {e}")))?
+            .map_err(ApiError::from)?
+        }
+        _ => jobs::list(&wdb, q.limit.unwrap_or(30), q.status.as_deref())?,
     };
     Ok(Json(v))
 }

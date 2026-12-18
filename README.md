@@ -72,6 +72,26 @@ Network features are explicit, passive and public-GET only.
   watches, saves runs, diffs hits and emits `new_hit` / `tier_up` alerts with
   severity, `alerts`, `ack`, `ls`, `rm`; `--force` re-checks now. Monitors
   card in the dashboard WEB tab, `/api/webwatch` and `sablegrit_webwatch`.
+- **Alert delivery & `watchd`** - `webwatch deliver` / `sablegrit_notify` push
+  unacknowledged alerts to opt-in channels: `SABLEGRIT_WEBHOOK_URL`,
+  `SABLEGRIT_TG_BOT_TOKEN` + `SABLEGRIT_TG_CHAT_ID`, or `SABLEGRIT_ALERT_EXEC`
+  (alert JSON in `$SABLEGRIT_ALERT` and stdin). A per-alert delivery ledger in
+  `web.db` retries failures up to 5 attempts; secrets stay in env. `watchd`
+  loops due watches + delivery + job queue every `--interval` seconds
+  (`--once` for cron / Task Scheduler, `--skip-watch`, `--skip-jobs`).
+- **Job queue (`jobs`)** - persistent queue in `web.db` for `web`,
+  `investigate`, `hybrid`, `tgcrawl` and `sitecrawl` jobs (`jobs add/ls/show/
+  cancel/run`, `watchd` drains it too), API `/api/jobs`, MCP `sablegrit_jobs`.
+- **Telegram channel archive (`tgcrawl`)** - paginate public `t.me/s/<channel>`
+  pages (`?before=`), parse posts with dates/views, save full texts into
+  `web.db` with entities via `--save`; API `/api/tgcrawl`, MCP
+  `sablegrit_tgcrawl`.
+- **Site crawl to web.db** - `crawl <url> --depth N --max-pages M --save`
+  stores fetched pages as searchable `web.db` documents with extracted
+  entities, alongside the safe same-origin policy.
+- **Composite recon** - MCP `sablegrit_recon` chains open-web search (saved to
+  `web.db`) + web-db evidence + local identity-resolution graph analytics in
+  one call.
 - **Graph analytics (`graph`)** - weighted PageRank, betweenness, components,
   label-propagation communities, modularity and hubs over the identity graph;
   export GraphML, GEXF, DOT or JSON. Included in dossier v2.
@@ -86,7 +106,7 @@ Network features are explicit, passive and public-GET only.
 - **Accountability built in** - legal-basis registry with `--strict` gate,
   evidence chain with hashes (`evidence init/add/verify`), self-exposure
   audit, STIX 2.1 and MISP 2.4 export.
-- **MCP server** - 24 read-only tools, 4 resources + 5 templates, 3 review prompts;
+- **MCP server** - 28 read-only tools, 4 resources + 5 templates, 3 review prompts;
   stdio or `POST /mcp`, plus a phosphor-green local dashboard on
   `127.0.0.1:6767` and a TUI with watchlist alerts.
 
@@ -109,7 +129,7 @@ lands in `target/release/sablegrit`. Docker, including the prebuilt GHCR image:
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.4.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.5.0 mcp
 ```
 
 Connect the MCP server in one command (Claude Code):
@@ -122,7 +142,7 @@ It is also in the [official MCP registry](https://registry.modelcontextprotocol.
 as `io.github.MyNameIsNikki/sablegrit` — no local binary needed, Docker only:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.4.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.5.0 mcp
 ```
 
 Claude Desktop, VS Code and Cursor configs: [docs/MCP.md](docs/MCP.md).
@@ -149,6 +169,13 @@ sablegrit --db leaks.db batch selectors.txt --kind investigate --out results.jso
 sablegrit --db leaks.db webwatch add username:bobby --engines github,bluesky --interval 3600
 sablegrit --db leaks.db webwatch run --json
 sablegrit --db leaks.db webwatch alerts --unread
+sablegrit --db leaks.db webwatch deliver --json
+sablegrit --db leaks.db watchd --once --json
+sablegrit --db leaks.db tgcrawl durov --pages 2 --save
+sablegrit --db leaks.db crawl https://example.com --depth 1 --max-pages 10 --save
+sablegrit --db leaks.db jobs add web query="torvalds" engines=github mode=fast
+sablegrit --db leaks.db jobs add hybrid query="утечка email"
+sablegrit --db leaks.db jobs run --json
 sablegrit --db leaks.db hybrid "password leak" --model models/minilm.onnx --json
 sablegrit --db leaks.db serve --port 6767
 ```

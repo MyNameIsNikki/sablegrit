@@ -1,7 +1,7 @@
 # MCP: using Sablegrit from an agent
 
 Sablegrit is an MCP server over stdio (and `POST /mcp` on the dashboard).
-Transport: `2025-06-18`. Tools: 24. Resources: 4 + 5 templates. Prompts: 3.
+Transport: `2025-06-18`. Tools: 28. Resources: 4 + 5 templates. Prompts: 3.
 
 ## Claude Desktop / Claude Code
 
@@ -45,7 +45,7 @@ shape as Claude Desktop.
 
 | Surface | Names |
 |---|---|
-| Tools | `sablegrit_stats`, `sablegrit_search`, `sablegrit_lookup`, `sablegrit_resolve`, `sablegrit_verify`, `sablegrit_dossier`, `sablegrit_name`, `sablegrit_web`, `sablegrit_wmn`, `sablegrit_telegram`, `sablegrit_meta`, `sablegrit_crawl`, `sablegrit_wayback`, `sablegrit_plugin`, `sablegrit_watch_list`, `sablegrit_alerts`, `sablegrit_hybrid`, `sablegrit_investigate`, `sablegrit_graph`, `sablegrit_extract`, `sablegrit_photos`, `sablegrit_batch`, `sablegrit_webwatch` |
+| Tools | `sablegrit_stats`, `sablegrit_search`, `sablegrit_lookup`, `sablegrit_resolve`, `sablegrit_verify`, `sablegrit_dossier`, `sablegrit_name`, `sablegrit_web`, `sablegrit_wmn`, `sablegrit_telegram`, `sablegrit_meta`, `sablegrit_crawl`, `sablegrit_wayback`, `sablegrit_plugin`, `sablegrit_watch_list`, `sablegrit_alerts`, `sablegrit_hybrid`, `sablegrit_investigate`, `sablegrit_graph`, `sablegrit_extract`, `sablegrit_photos`, `sablegrit_batch`, `sablegrit_webwatch`, `sablegrit_webdb`, `sablegrit_tgcrawl`, `sablegrit_jobs`, `sablegrit_notify`, `sablegrit_recon` |
 | Resources | `sablegrit://stats`, `/sources`, `/watchlist`, `/alerts` |
 | Templates | `sablegrit://dossier/{selector}`, `/graph/`, `/verify/`, `/stix/`, `/misp/` |
 | Prompts | `contradiction_review`, `dossier_sanity`, `identity_hypothesis` |
@@ -104,15 +104,56 @@ hybrid/web/investigate, `mode`, `limit`, `fetch`, `timeout`, `max_seconds`,
 `save`, `out` JSONL path, `no_resume`, `max_lines`) processes many selectors
 with resume and returns counts + output path.
 
-`sablegrit_webwatch` (`action`: ls/add/rm/run/alerts/ack, default ls) manages
-open-web monitors stored in `web.db`: `add` takes `selector` plus optional
-`note`, `mode`, `engines` (array), `interval` seconds 60-2592000 (default
-3600), `since`, `lang`, `region`, `city`, `fetch`, `timeout`, `max_seconds`;
-`ls` lists watches with `due`, `next_due_ts`, `seen`, `unread`; `rm` removes by
-`target` id or selector; `run` re-runs due watches (or one `target`);
-`alerts` lists `new_hit` / `tier_up` alerts (`unread`, `limit`), `ack` marks
-one `id` or `all`. Runs are saved to `web.db` and obey the same public-GET,
-rate-limit, robots and CAPTCHA rules as `sablegrit_web`.
+`sablegrit_webwatch` (`action`: ls/add/rm/run/alerts/ack/deliver/delivery,
+default ls) manages open-web monitors stored in `web.db`: `add` takes
+`selector` plus optional `note`, `mode`, `engines` (array), `interval` seconds
+60-2592000 (default 3600), `since`, `lang`, `region`, `city`, `fetch`,
+`timeout`, `max_seconds`; `ls` lists watches with `due`, `next_due_ts`, `seen`,
+`unread`; `rm` removes by `target` id or selector; `run` re-runs due watches
+(or one `target`) and delivers new alerts if channels are configured; `alerts`
+lists `new_hit` / `tier_up` alerts (`unread`, `limit`), `ack` marks one `id` or
+`all`; `deliver` pushes unacknowledged alerts to configured channels (`limit`,
+`retry`); `delivery` lists the delivery ledger. Runs are saved to `web.db` and
+obey the same public-GET, rate-limit, robots and CAPTCHA rules as
+`sablegrit_web`.
+
+Alert delivery channels are opt-in environment variables: `SABLEGRIT_WEBHOOK_URL`
+(JSON POST), `SABLEGRIT_TG_BOT_TOKEN` + `SABLEGRIT_TG_CHAT_ID` (Telegram
+`sendMessage`), `SABLEGRIT_ALERT_EXEC` (local shell command; alert JSON in
+`$SABLEGRIT_ALERT` and on stdin). Each `(alert, channel)` pair is tracked in
+`web_deliveries` with attempts/last error and retried up to 5 times; no
+channel configured means nothing leaves the machine.
+
+`sablegrit_webdb` (`action`: history/search/entity/docs/stats/prune, default
+history) inspects the saved open-web store: `search` runs FTS5 over fetched
+pages (`q`, `limit`), `entity` finds documents for a selector, `docs` lists
+documents (optional `domain`), `stats` returns counts, `prune` deletes fetched
+documents older than `days` days (keeps query history).
+
+`sablegrit_tgcrawl` (`target`, `pages` 1-20 default 3, `per_page` 1-100
+default 50, `save` default true) archives public `t.me/s/<channel>` posts with
+`?before=` pagination and saves full texts into `web.db` as searchable
+documents with extracted entities. Public GET only; private channels are out
+of scope.
+
+`sablegrit_jobs` (`action`: ls/add/show/cancel/run/summary, default ls) is a
+persistent queue in `web.db` for kinds `web`, `investigate`, `hybrid`,
+`tgcrawl` and `sitecrawl`. `add` accepts `kind` plus kind-specific args
+(`query`, `target`, `url`, `mode`, `engines`, `limit`, `fetch`, `timeout`,
+`max_seconds`, `pages`, `per_page`, `max_pages`, `depth`, `save`); `show`/`cancel`
+take `id`; `run` drains queued jobs (`max`, 0 = all queued) and returns each
+job's result/error. The `watchd` CLI loop runs due watches, delivers alerts
+and drains this queue on an interval.
+
+`sablegrit_notify` (`action`: status/deliver, default status) exposes the
+delivery ledger (`limit`) and pushes unacknowledged alerts (`retry` re-arms
+alerts that exhausted 5 attempts).
+
+`sablegrit_recon` (`selector`, optional `mode`, `engines`, `limit`, `fetch`,
+`timeout`, `max_seconds`, `hops`, `save` default true) is a composite read-only
+call: runs `sablegrit_web`-equivalent search and saves it to `web.db`, pulls
+saved web-db evidence for the selector, and builds a local identity-resolution
+graph with analytics. T0/T1 results are confirmed; verify T2/T3 manually.
 
 ## Safety
 

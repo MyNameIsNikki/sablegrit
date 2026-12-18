@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use crate::store::Store;
 use crate::{
-    crawl, extract, graphx, meta, misp, namefind, netpivot, netplan, netsearch, photos, plugins, report, resolve, telegram, verify,
+    crawl, extract, graphx, jobs, meta, misp, namefind, netpivot, netplan, netsearch, notify, photos, plugins, report, resolve, telegram, verify,
     watch, webindex, webwatch, wmn, hybrid, batch,
 };
 
@@ -344,7 +344,7 @@ pub fn tool_defs() -> Value {
             "sablegrit_webwatch",
             "Monitor selectors on the open web: add/ls/rm watches, run due watches (or one watch, or all with force), list alerts (new_hit and tier_up), and ack alerts. Watches keep a seen-hits baseline in web.db; each run executes the normal public-GET search pipeline with its budgets and saves snapshots. action=ls is read-only for listing; action=run performs network requests.",
             json!({
-                "action": { "type": "string", "enum": ["ls", "add", "rm", "run", "alerts", "ack"], "default": "ls" },
+                "action": { "type": "string", "enum": ["ls", "add", "rm", "run", "alerts", "ack", "deliver", "delivery"], "default": "ls" },
                 "selector": { "type": "string", "description": "Selector for add, e.g. username:torvalds or email:a@b.c" },
                 "note": { "type": "string" },
                 "mode": { "type": "string", "enum": ["fast", "balanced", "deep"], "default": "balanced" },
@@ -359,7 +359,79 @@ pub fn tool_defs() -> Value {
                 "unread": { "type": "boolean", "default": false },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 },
                 "id": { "type": "integer", "description": "Alert id for ack" },
-                "all": { "type": "boolean", "default": false, "description": "With ack: acknowledge all unread" }
+                "all": { "type": "boolean", "default": false, "description": "With ack: acknowledge all unread" },
+                "retry": { "type": "boolean", "default": false, "description": "With deliver: retry alerts that exhausted 5 attempts" }
+            }),
+            json!(["action"])
+        ),
+        tool(
+            "sablegrit_tgcrawl",
+            "Archive public Telegram channel posts across several t.me/s pages with pagination, optionally saving full texts into web.db as searchable documents with entities. Public GET only; private channels are out of scope.",
+            json!({
+                "target": { "type": "string", "description": "@channel, channel, or https://t.me/channel" },
+                "pages": { "type": "integer", "minimum": 1, "maximum": 20, "default": 3 },
+                "per_page": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 },
+                "save": { "type": "boolean", "default": true, "description": "Save posts into web.db" }
+            }),
+            json!(["target"])
+        ),
+        tool(
+            "sablegrit_jobs",
+            "Persistent local job queue in web.db: enqueue, list, show, cancel or run jobs of kind web, investigate, hybrid, tgcrawl or sitecrawl. action=run executes queued work and performs network requests when the job requires them.",
+            json!({
+                "action": { "type": "string", "enum": ["ls", "add", "show", "cancel", "run", "summary"], "default": "ls" },
+                "kind": { "type": "string", "enum": ["web", "investigate", "hybrid", "tgcrawl", "sitecrawl"] },
+                "id": { "type": "integer" },
+                "query": { "type": "string" },
+                "target": { "type": "string" },
+                "url": { "type": "string" },
+                "mode": { "type": "string", "enum": ["fast", "balanced", "deep"] },
+                "engines": { "type": "array", "items": { "type": "string" } },
+                "since": { "type": "string" }, "lang": { "type": "string" }, "region": { "type": "string" }, "city": { "type": "string" },
+                "limit": { "type": "integer" }, "fetch": { "type": "integer" }, "timeout": { "type": "integer" },
+                "max_seconds": { "type": "integer" }, "pages": { "type": "integer" }, "per_page": { "type": "integer" },
+                "max_pages": { "type": "integer" }, "depth": { "type": "integer" }, "save": { "type": "boolean" },
+                "max": { "type": "integer", "description": "With run: max jobs to process (0 = all queued)" },
+                "status": { "type": "string", "description": "With ls: filter by status" }
+            }),
+            json!(["action"])
+        ),
+        tool(
+            "sablegrit_notify",
+            "Alert delivery ledger: action=deliver pushes unacknowledged web-watch alerts to configured channels (SABLEGRIT_WEBHOOK_URL, SABLEGRIT_TG_BOT_TOKEN + SABLEGRIT_TG_CHAT_ID, SABLEGRIT_ALERT_EXEC) with per-alert retry ledger in web.db; action=status lists recent deliveries. Nothing is sent when no channel is configured.",
+            json!({
+                "action": { "type": "string", "enum": ["status", "deliver"], "default": "status" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 },
+                "retry": { "type": "boolean", "default": false }
+            }),
+            json!(["action"])
+        ),
+        tool(
+            "sablegrit_recon",
+            "Composite read-only recon for one selector: runs the open-web search and saves it to web.db, pulls saved web-db evidence for the selector, and builds a local identity resolution graph with analytics (density, communities, PageRank, betweenness). Performs public GET network requests.",
+            json!({
+                "selector": { "type": "string", "description": "Selector or query, e.g. username:torvalds, email:a@b.c, a name or @handle" },
+                "mode": { "type": "string", "enum": ["fast", "balanced", "deep"], "default": "balanced" },
+                "engines": { "type": "array", "items": { "type": "string" } },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
+                "fetch": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "timeout": { "type": "integer", "minimum": 3, "maximum": 30 },
+                "max_seconds": { "type": "integer", "minimum": 5, "maximum": 180 },
+                "hops": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 },
+                "save": { "type": "boolean", "default": true }
+            }),
+            json!(["selector"])
+        ),
+        tool(
+            "sablegrit_webdb",
+            "Inspect the saved open-web store (web.db): action=history lists past runs, search runs FTS over fetched pages, entity finds documents for a selector, docs lists documents (optionally by domain), stats summarizes counts, prune deletes fetched documents older than N days (keeps query history). Read-only except prune.",
+            json!({
+                "action": { "type": "string", "enum": ["history", "search", "entity", "docs", "stats", "prune"], "default": "history" },
+                "q": { "type": "string", "description": "Query for search" },
+                "selector": { "type": "string", "description": "Selector for entity, e.g. email:a@b.c or username:torvalds" },
+                "domain": { "type": "string", "description": "Optional domain filter for docs" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 30 },
+                "days": { "type": "integer", "minimum": 1, "description": "Retention days for prune" }
             }),
             json!(["action"])
         ),
@@ -714,8 +786,158 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
                     let id = arg_usize(args, "id").map(|x| x as i64);
                     Ok(json_text(&webwatch::ack(&wdb, id, arg_bool(args, "all"))?))
                 }
+                "deliver" => Ok(json_text(&notify::deliver_pending(
+                    &wdb,
+                    arg_usize(args, "limit").unwrap_or(50),
+                    arg_bool(args, "retry"),
+                )?)),
+                "delivery" => Ok(json_text(&notify::status(&wdb, arg_usize(args, "limit").unwrap_or(50))?)),
                 _ => Ok(json_text(&webwatch::list(&wdb)?)),
             }
+        }
+        "sablegrit_tgcrawl" => {
+            let wdb = webindex::default_path(store.path());
+            let target = arg_str(args, "target").unwrap_or_default();
+            let pages = arg_usize(args, "pages").unwrap_or(3).clamp(1, 20);
+            let per_page = arg_usize(args, "per_page").unwrap_or(50).clamp(1, 100);
+            let save = args.get("save").and_then(|v| v.as_bool()).unwrap_or(true);
+            let mut v = telegram::archive(target, pages, per_page, if save { Some(&wdb) } else { None })?;
+            if let Some(arr) = v["posts"].as_array().cloned() {
+                let total = arr.len();
+                if total > 30 {
+                    let mut tail: Vec<Value> = arr.into_iter().rev().take(30).collect();
+                    tail.reverse();
+                    v["posts"] = Value::Array(tail);
+                    v["posts_truncated"] = json!(format!("showing last 30 of {total} posts; all posts are in web.db when save=true"));
+                }
+            }
+            Ok(json_text(&v))
+        }
+        "sablegrit_jobs" => {
+            let wdb = webindex::default_path(store.path());
+            match arg_str(args, "action").unwrap_or("ls") {
+                "add" => {
+                    let mut map = serde_json::Map::new();
+                    for k in [
+                        "query", "target", "url", "mode", "since", "lang", "region", "city", "limit", "fetch",
+                        "timeout", "max_seconds", "pages", "per_page", "max_pages", "depth", "save",
+                    ] {
+                        if let Some(v) = args.get(k) {
+                            if !v.is_null() {
+                                map.insert(k.to_string(), v.clone());
+                            }
+                        }
+                    }
+                    if let Some(list) = args.get("engines") {
+                        if !list.is_null() {
+                            map.insert("engines".into(), list.clone());
+                        }
+                    }
+                    let kind = arg_str(args, "kind").unwrap_or_default();
+                    Ok(json_text(&jobs::enqueue(&wdb, kind, Value::Object(map))?))
+                }
+                "show" => {
+                    let id = arg_usize(args, "id").ok_or_else(|| anyhow::anyhow!("id is required"))? as i64;
+                    Ok(json_text(&jobs::get(&wdb, id)?))
+                }
+                "cancel" => {
+                    let id = arg_usize(args, "id").ok_or_else(|| anyhow::anyhow!("id is required"))? as i64;
+                    Ok(json_text(&jobs::cancel(&wdb, id)?))
+                }
+                "run" => {
+                    let max = arg_usize(args, "max").unwrap_or(0);
+                    Ok(json_text(&jobs::run_queue(store, &wdb, max)?))
+                }
+                "summary" => Ok(json_text(&jobs::summary(&wdb)?)),
+                _ => Ok(json_text(&jobs::list(&wdb, arg_usize(args, "limit").unwrap_or(30), arg_str(args, "status"))?)),
+            }
+        }
+        "sablegrit_notify" => {
+            let wdb = webindex::default_path(store.path());
+            let limit = arg_usize(args, "limit").unwrap_or(50);
+            match arg_str(args, "action").unwrap_or("status") {
+                "deliver" => Ok(json_text(&notify::deliver_pending(&wdb, limit, arg_bool(args, "retry"))?)),
+                _ => Ok(json_text(&notify::status(&wdb, limit)?)),
+            }
+        }
+        "sablegrit_recon" => {
+            let input = arg_str(args, "selector").unwrap_or_default().to_string();
+            if input.trim().is_empty() {
+                return Err(anyhow::anyhow!("selector is required"));
+            }
+            let wdb = webindex::default_path(store.path());
+            let mut opts = netplan::SearchOpts {
+                mode: arg_str(args, "mode").unwrap_or("balanced").to_string(),
+                engines: split_list(args, "engines"),
+                limit: arg_usize(args, "limit").unwrap_or(10),
+                fetch: arg_usize(args, "fetch"),
+                timeout: arg_usize(args, "timeout").map(|n| n as u64),
+                max_seconds: arg_usize(args, "max_seconds").map(|n| n as u64),
+                ..Default::default()
+            };
+            let save = args.get("save").and_then(|v| v.as_bool()).unwrap_or(true);
+            let web = netsearch::search(&input, &opts, if save { Some(&wdb) } else { None })?;
+            opts.mode = "fast".into();
+            let mut web_compact = web.clone();
+            if let Some(arr) = web["hits"].as_array().cloned() {
+                web_compact["hits"] = Value::Array(
+                    arr.into_iter()
+                        .take(10)
+                        .map(|h| {
+                            json!({
+                                "rank": h["rank"], "score": h["score"], "url": h["url"], "title": h["title"],
+                                "domain": h["domain"], "engines": h["engines"],
+                                "tier": h["match_info"]["tier"], "verified": h["match_info"]["verified"],
+                                "signals": h["match_info"]["signals"], "pivots": h["match_info"]["contexts"],
+                            })
+                        })
+                        .collect(),
+                );
+            }
+            if let Some(p) = web["pivots"].as_array().cloned() {
+                web_compact["pivots"] = Value::Array(p.into_iter().take(20).collect());
+            }
+            let evidence = webindex::find_entity(&wdb, &input, 15).unwrap_or_default();
+            let hops = arg_usize(args, "hops").unwrap_or(2).clamp(1, 3);
+            let res = resolve::resolve(store, &input, hops)?;
+            let analysis = graphx::analyze(&res);
+            let graph = graphx::as_json(&res, &analysis);
+            Ok(json_text(&json!({
+                "selector": input,
+                "web": {
+                    "kind": web["plan"]["kind"],
+                    "mode": web["plan"]["mode"],
+                    "stats": web["stats"],
+                    "saved": web.get("saved").cloned().unwrap_or(Value::Null),
+                    "tiers": web_compact.get("hits").cloned().unwrap_or_else(|| json!([])),
+                    "pivots": web_compact["pivots"],
+                },
+                "webdb_evidence": evidence,
+                "graph": graph,
+                "notice": "Recon combines passive public-GET web search (saved to web.db), saved web-db evidence, and local identity resolution. Verify T2/T3 leads manually.",
+            })))
+        }
+        "sablegrit_webdb" => {
+            let wdb = webindex::default_path(store.path());
+            let limit = arg_usize(args, "limit").unwrap_or(30);
+            let v = match arg_str(args, "action").unwrap_or("history") {
+                "search" => {
+                    let q = arg_str(args, "q").unwrap_or_default();
+                    json!({"query": q, "hits": webindex::search_pages(&wdb, q, limit)?})
+                }
+                "entity" => {
+                    let sel = arg_str(args, "selector").unwrap_or_default();
+                    json!({"selector": sel, "documents": webindex::find_entity(&wdb, sel, limit)?})
+                }
+                "docs" => json!({"documents": webindex::list_documents(&wdb, arg_str(args, "domain"), limit)?}),
+                "stats" => webindex::stats(&wdb)?,
+                "prune" => {
+                    let days = arg_usize(args, "days").ok_or_else(|| anyhow::anyhow!("days is required for prune"))? as u32;
+                    webindex::prune(&wdb, days)?
+                }
+                _ => json!({"history": webindex::history(&wdb, limit)?}),
+            };
+            Ok(json_text(&v))
         }
         "sablegrit_telegram" => {
             let target = arg_str(args, "target").unwrap_or_default();

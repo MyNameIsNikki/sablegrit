@@ -615,12 +615,15 @@ pub fn run(web_db: &Path, target: Option<&str>, force: bool) -> Result<Value> {
         }
         out.push(v);
     }
+    let delivery = crate::notify::deliver_pending(web_db, 50, false)
+        .unwrap_or_else(|e| json!({"configured": [], "sent": 0, "failed": 0, "error": format!("{e:#}")}));
     Ok(json!({
         "db": web_db.display().to_string(),
         "checked": out.len(),
         "alerts_created": created_total,
         "watches": out,
         "errors": errors,
+        "delivery": delivery,
         "elapsed_ms": started.elapsed().as_millis() as u64,
     }))
 }

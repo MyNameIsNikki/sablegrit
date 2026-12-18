@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::crawl::urlencoding;
 
 /// Honest user agent for public APIs.
-pub const API_UA: &str = "Sablegrit/0.4 (local OSINT research; passive read-only; +https://github.com/MyNameIsNikki/sablegrit)";
+pub const API_UA: &str = "Sablegrit/0.5 (local OSINT research; passive read-only; +https://github.com/MyNameIsNikki/sablegrit)";
 /// Browser-like UA for HTML search endpoints that reject unknown clients.
 pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
