@@ -52,10 +52,33 @@ Network features are explicit, passive and public-GET only.
   uploads local dump contents; `--save` keeps runs, hits, snapshots and extracted
   entities in a separate `web.db` next to the index. Same engine in the dashboard
   WEB tab, `GET /api/web`, and the `sablegrit_web` MCP tool.
-- **Accountability built in** — legal-basis registry with `--strict` gate,
+- **Documents, archives & OCR (`extract`, `ingest --ocr`)** - pull text out of
+  PDF, ZIP, DOCX/XLSX/PPTX, ODT/ODS, TAR/GZ, HTML, RTF and EML; index extracted
+  lines as records (emails, phones, handles, hashes) and OCR images locally
+  through tesseract when installed. Nothing leaves the machine.
+- **Pivot chains & web archive (`investigate`, `webdb`)** - bounded breadth-first
+  pivot expansion (selector -> profile -> next selector) with shared deadline,
+  per-node tiers and edges, saved to `web.db`; query the archive with FTS5
+  full-text search, entity/URL lookup, history, stats and retention pruning.
+- **Local hybrid search (`hybrid`)** - model-free search combining SQLite FTS5
+  lexical ranking, RU/EN concept expansion, Cyrillic-Latin transliteration and
+  character-trigram cosine reranking. Works offline; wired into `/api/hybrid`
+  and `sablegrit_hybrid`.
+- **Graph analytics (`graph`)** - weighted PageRank, betweenness, components,
+  label-propagation communities, modularity and hubs over the identity graph;
+  export GraphML, GEXF, DOT or JSON. Included in dossier v2.
+- **Photo intelligence (`photos`)** - recursive photo/video scan with SHA-256
+  exact duplicates, perceptual dHash near-duplicates, face-signature groups,
+  EXIF/GPS places, optional OCR text, GeoJSON/KML/HTML map reports.
+- **Batch & resume (`batch`)** - run `hybrid`, `web` or `investigate` over a
+  selector list (TXT/CSV) into JSONL with resume, progress and per-selector
+  summary; mirrors `GET /api/investigate`, `/api/graph`, `/api/webdb`.
+- **Dossier v2** - dossiers now append open-web evidence from `web.db` and the
+  graph analytics section (Markdown and HTML).
+- **Accountability built in** - legal-basis registry with `--strict` gate,
   evidence chain with hashes (`evidence init/add/verify`), self-exposure
   audit, STIX 2.1 and MISP 2.4 export.
-- **MCP server** — 16 read-only tools, 4 resources + 5 templates, 3 review prompts;
+- **MCP server** - 22 read-only tools, 4 resources + 5 templates, 3 review prompts;
   stdio or `POST /mcp`, plus a phosphor-green local dashboard on
   `127.0.0.1:6767` and a TUI with watchlist alerts.
 
@@ -78,7 +101,7 @@ lands in `target/release/sablegrit`. Docker, including the prebuilt GHCR image:
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.2.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.3.0 mcp
 ```
 
 Connect the MCP server in one command (Claude Code):
@@ -91,7 +114,7 @@ It is also in the [official MCP registry](https://registry.modelcontextprotocol.
 as `io.github.MyNameIsNikki/sablegrit` — no local binary needed, Docker only:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.2.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.3.0 mcp
 ```
 
 Claude Desktop, VS Code and Cursor configs: [docs/MCP.md](docs/MCP.md).
@@ -107,6 +130,14 @@ sablegrit --db leaks.db dossier username:bobby --pdf --out bobby.pdf
 sablegrit --db leaks.db name "Иван Петров" --city Москва
 sablegrit --db leaks.db web "Иван Петров" --city Москва --fetch 3 --json
 sablegrit --db leaks.db web torvalds --engines github,bluesky --save
+sablegrit --db leaks.db investigate username:bobby --depth 2 --max-searches 6 --save
+sablegrit --db leaks.db webdb history --limit 20
+sablegrit --db leaks.db hybrid "password leak" --json
+sablegrit --db leaks.db graph username:bobby --out bobby.graphml
+sablegrit --db leaks.db ingest ./docs --source archive --ocr
+sablegrit --db leaks.db extract report.pdf --json
+sablegrit --db leaks.db photos ./pictures --geojson places.geojson --html report.html
+sablegrit --db leaks.db batch selectors.txt --kind investigate --out results.jsonl
 sablegrit --db leaks.db serve --port 6767
 ```
 

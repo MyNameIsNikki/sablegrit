@@ -1,0 +1,306 @@
+//! Hybrid local search: BM25/strong-search candidates + concept expansion
+//! (RU/EN synonyms) + character-trigram cosine rerank with Cyrillic→Latin
+//! transliteration. Model-free, fully offline, works on any feature set.
+
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use crate::models::Record;
+use crate::search::smart_search;
+use crate::store::Store;
+
+const CONCEPTS: &[(&str, &[&str])] = &[
+    ("email", &["email", "mail", "e-mail", "почта", "почту", "почты", "мейл", "емейл", "емэйл"]),
+    ("phone", &["phone", "tel", "mobile", "telephone", "телефон", "тел", "моб", "мобильный", "номер", "звонок"]),
+    ("username", &["username", "login", "nick", "nickname", "handle", "ник", "никнейм", "логин", "юзернейм", "псевдоним"]),
+    ("name", &["name", "fullname", "фио", "имя", "фамилия", "зовут", "отчество"]),
+    ("password", &["password", "pass", "hash", "пароль", "хэш", "хеш", "пароли", "хэши"]),
+    ("address", &["address", "city", "street", "адрес", "город", "улица", "прописка", "живет", "живёт"]),
+    ("ip", &["ip", "ipv4", "ipv6", "айпи", "айпишник"]),
+    ("social", &["social", "vk", "telegram", "tg", "instagram", "twitter", "соцсети", "вконтакте", "телеграм", "инстаграм", "твиттер"]),
+    ("leak", &["leak", "dump", "breach", "leaked", "утечка", "слив", "дамп", "база", "взлом", "утекли"]),
+    ("person", &["person", "people", "user", "человек", "человека", "люди", "пользователь", "юзер", "гражданин"]),
+];
+
+fn fold(s: &str) -> String {
+    s.to_lowercase().replace('ё', "е")
+}
+
+/// Cheap Cyrillic→Latin transliteration so trigram similarity works across
+/// scripts and against latin-only dumps.
+pub fn translit(s: &str) -> String {
+    const MAP: &[(char, &str)] = &[
+        ('а', "a"), ('б', "b"), ('в', "v"), ('г', "g"), ('д', "d"), ('е', "e"), ('ж', "zh"),
+        ('з', "z"), ('и', "i"), ('й', "y"), ('к', "k"), ('л', "l"), ('м', "m"), ('н', "n"),
+        ('о', "o"), ('п', "p"), ('р', "r"), ('с', "s"), ('т', "t"), ('у', "u"), ('ф', "f"),
+        ('х', "h"), ('ц', "c"), ('ч', "ch"), ('ш', "sh"), ('щ', "sch"), ('ъ', ""), ('ы', "y"),
+        ('ь', ""), ('э', "e"), ('ю', "yu"), ('я', "ya"), ('і', "i"), ('ї', "i"), ('є', "e"),
+        ('ґ', "g"), ('ў', "u"),
+    ];
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let low = ch.to_lowercase().next().unwrap_or(ch);
+        if let Some((_, rep)) = MAP.iter().find(|(c, _)| *c == low) {
+            out.push_str(rep);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn norm_text(s: &str) -> String {
+    fold(&translit(s))
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Character trigram frequency vectors (padded boundaries per token).
+fn trigrams(s: &str) -> HashMap<String, u32> {
+    let mut m = HashMap::new();
+    for tok in norm_text(s).split_whitespace() {
+        let chars: Vec<char> = tok.chars().collect();
+        if chars.is_empty() {
+            continue;
+        }
+        let padded: Vec<char> = std::iter::once('^').chain(chars.iter().copied()).chain(std::iter::once('$')).collect();
+        if padded.len() < 3 {
+            *m.entry(padded.iter().collect::<String>()).or_insert(0) += 1;
+            continue;
+        }
+        for w in padded.windows(3) {
+            *m.entry(w.iter().collect::<String>()).or_insert(0) += 1;
+        }
+    }
+    m
+}
+
+pub fn cosine_trigrams(a: &str, b: &str) -> f64 {
+    let va = trigrams(a);
+    let vb = trigrams(b);
+    if va.is_empty() || vb.is_empty() {
+        return 0.0;
+    }
+    let dot: f64 = va.iter().filter_map(|(k, x)| vb.get(k).map(|y| (*x as f64) * (*y as f64))).sum();
+    let na: f64 = va.values().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+    let nb: f64 = vb.values().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+    if na == 0.0 || nb == 0.0 {
+        0.0
+    } else {
+        (dot / (na * nb)).clamp(0.0, 1.0)
+    }
+}
+
+/// Returns (concept names found in query, expanded queries).
+pub fn expand_query(query: &str, max_expanded: usize) -> (Vec<String>, Vec<String>) {
+    let toks: Vec<&str> = query.split_whitespace().collect();
+    let mut concepts_hit: Vec<String> = Vec::new();
+    let mut expanded: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(fold(query).trim().to_string());
+    for (name, words) in CONCEPTS {
+        let mut idxs = Vec::new();
+        for (i, t) in toks.iter().enumerate() {
+            let tl = fold(t.trim_matches(|c: char| !c.is_alphanumeric()));
+            if words.iter().any(|w| *w == tl) {
+                idxs.push(i);
+            }
+        }
+        if idxs.is_empty() {
+            continue;
+        }
+        concepts_hit.push((*name).to_string());
+        for rep in words.iter() {
+            if expanded.len() >= max_expanded {
+                break;
+            }
+            let mut alt: Vec<String> = toks.iter().map(|s| s.to_string()).collect();
+            let mut changed = false;
+            for &i in &idxs {
+                if fold(alt[i].trim_matches(|c: char| !c.is_alphanumeric())) != *rep {
+                    alt[i] = (*rep).to_string();
+                    changed = true;
+                }
+            }
+            if !changed {
+                continue;
+            }
+            let s = alt.join(" ");
+            let key = fold(&s).trim().to_string();
+            if seen.insert(key) {
+                expanded.push(s);
+            }
+        }
+    }
+    (concepts_hit, expanded)
+}
+
+fn record_text(r: &Record) -> String {
+    let mut s = String::new();
+    for v in [&r.email, &r.phone, &r.username, &r.name, &r.address, &r.ip, &r.source] {
+        if let Some(x) = v {
+            s.push_str(x);
+            s.push(' ');
+        }
+    }
+    s.push_str(&r.raw.chars().take(600).collect::<String>());
+    s
+}
+
+struct Cand {
+    rec: Record,
+    lexical: f64,
+    coverage: f64,
+    fields: Vec<String>,
+    concepts: Vec<String>,
+}
+
+/// Hybrid search entry point. Explanation-friendly JSON output.
+pub fn hybrid_search(store: &Store, query: &str, limit: usize) -> Result<Value> {
+    let started = Instant::now();
+    let query = query.trim();
+    let limit = limit.clamp(1, 500);
+    if query.is_empty() {
+        return Ok(json!({ "query": "", "hits": [], "expanded": [], "concepts": [], "notes": ["empty query"] }));
+    }
+    let (concepts, expanded) = expand_query(query, 6);
+    let cand_limit = (limit * 6).clamp(60, 400);
+    let mut map: HashMap<String, Cand> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut queries_run = 0usize;
+
+    let mut ingest = |q: &str, bonus_concept: Option<&str>| -> Result<()> {
+        let res = smart_search(store, q, cand_limit, None)?;
+        queries_run += 1;
+        for h in res.hits {
+            let mut dh = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(h.record.raw.as_bytes(), &mut dh);
+            let raw_h = std::hash::Hasher::finish(&dh);
+            let key = format!(
+                "{}|{}|{:x}",
+                h.record.source.clone().unwrap_or_default(),
+                h.record.line_no,
+                raw_h
+            );
+            let entry = map.get_mut(&key);
+            if let Some(c) = entry {
+                if h.score > c.lexical {
+                    c.lexical = h.score;
+                }
+                if h.coverage > c.coverage {
+                    c.coverage = h.coverage;
+                }
+                for f in h.matched_fields {
+                    if !c.fields.contains(&f) {
+                        c.fields.push(f);
+                    }
+                }
+                if let Some(b) = bonus_concept {
+                    if !c.concepts.iter().any(|x| x == b) {
+                        c.concepts.push(b.to_string());
+                    }
+                }
+            } else {
+                order.push(key.clone());
+                map.insert(
+                    key,
+                    Cand {
+                        rec: h.record,
+                        lexical: h.score,
+                        coverage: h.coverage,
+                        fields: h.matched_fields,
+                        concepts: bonus_concept.map(|b| vec![b.to_string()]).unwrap_or_default(),
+                    },
+                );
+            }
+        }
+        Ok(())
+    };
+
+    // Original query first; then concept-expanded variants (each concept applies
+    // to the hits it surfaces).
+    ingest(query, if concepts.is_empty() { None } else { Some(concepts[0].as_str()) })?;
+    let mut qi = 0usize;
+    while qi < expanded.len() {
+        let concept = concepts.get(qi.min(concepts.len().saturating_sub(1))).cloned();
+        ingest(&expanded[qi], concept.as_deref())?;
+        qi += 1;
+    }
+
+    let max_lex = map.values().map(|c| c.lexical).fold(0.0f64, f64::max).max(1e-9);
+    let qnorm = norm_text(query);
+    let mut hits: Vec<Value> = Vec::new();
+    for key in &order {
+        let c = &map[key];
+        let doc_text = record_text(&c.rec);
+        let semantic = cosine_trigrams(&qnorm, &doc_text).max(cosine_trigrams(&qnorm, &norm_text(&c.rec.raw)));
+        let lex_norm = (c.lexical / max_lex).clamp(0.0, 1.0);
+        let concept_bonus = if c.concepts.is_empty() { 0.0 } else { (0.06 * c.concepts.len() as f64).min(0.18) };
+        let score = (0.62 * lex_norm + 0.30 * semantic + concept_bonus).clamp(0.0, 1.0);
+        let r = &c.rec;
+        hits.push(json!({
+            "score": (score * 10000.0).round() / 10000.0,
+            "lexical": (lex_norm * 10000.0).round() / 10000.0,
+            "semantic": (semantic * 10000.0).round() / 10000.0,
+            "coverage": c.coverage,
+            "matched_fields": c.fields,
+            "concepts": c.concepts,
+            "record": {
+                "email": r.email, "phone": r.phone, "username": r.username,
+                "name": r.name, "address": r.address, "ip": r.ip,
+                "password_hash": r.password_hash, "source": r.source,
+                "line_no": r.line_no, "raw": r.raw.chars().take(400).collect::<String>(),
+            }
+        }));
+    }
+    hits.sort_by(|a, b| b["score"].as_f64().unwrap_or(0.0).partial_cmp(&a["score"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
+    let total = hits.len();
+    hits.truncate(limit);
+    Ok(json!({
+        "query": query,
+        "mode": "hybrid-bm25-trigram-concepts",
+        "concepts": concepts,
+        "expanded": expanded,
+        "queries_run": queries_run,
+        "total": total,
+        "returned": hits.len(),
+        "hits": hits,
+        "took_ms": started.elapsed().as_millis() as u64,
+        "notes": [
+            "local only: lexical strong-search + trigram cosine + RU/EN concept expansion",
+            "semantic score is character-trigram similarity (translit-aware), not a neural embedding"
+        ]
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translit_and_cosine() {
+        assert_eq!(translit("Иван"), "ivan");
+        let a = cosine_trigrams("ivan petrov", "ivan petrov");
+        assert!((a - 1.0).abs() < 1e-6);
+        let b = cosine_trigrams("иван петров", "ivan petrov");
+        assert!(b > 0.5, "translit cosine {b}");
+    }
+
+    #[test]
+    fn query_expansion_ru_en() {
+        let (c, ex) = expand_query("почта иванова", 4);
+        assert!(c.contains(&"email".to_string()));
+        assert!(ex.iter().any(|q| q.contains("email") || q.contains("mail")));
+        let (c2, ex2) = expand_query("ник vasya", 4);
+        assert!(c2.contains(&"username".to_string()));
+        assert!(!ex2.is_empty());
+        let (c3, ex3) = expand_query("vasya", 4);
+        assert!(c3.is_empty() && ex3.is_empty());
+    }
+}

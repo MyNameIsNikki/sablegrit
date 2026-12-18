@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 
 use crate::crawl::{self, CrawlConfig};
+use crate::{graphx, hybrid, netpivot};
 use crate::models::Kind;
 use crate::store::Store;
 use crate::{audit, connectors, consent, engines, evidence, face, ingest, mcp, meta, misp, namefind, netplan, netsearch, pdf, plugins, report, resolve, telegram, verify, watch, webindex, wmn};
@@ -206,6 +207,10 @@ pub fn run(store: Store, db_path: PathBuf, host: String, port: u16) -> Result<()
         .route("/api/name", get(name_find))
         .route("/api/web", get(web_search))
         .route("/api/web/engines", get(web_engines))
+        .route("/api/webdb", get(webdb_get))
+        .route("/api/hybrid", get(hybrid_get))
+        .route("/api/investigate", get(investigate_get))
+        .route("/api/graph", get(graph_get))
         .route("/api/audit", get(self_audit))
         .route("/api/consent", get(consent_status))
         .route("/api/subjects", get(subject_list))
@@ -309,7 +314,8 @@ async fn verify_sel(State(state): State<AppState>, Query(q): Query<SelQ>) -> Api
 async fn dossier(State(state): State<AppState>, Query(q): Query<SelQ>) -> ApiResult {
     let v = (|| -> Result<Value> {
         let store = lock(&state)?;
-        let md = report::dossier(&store, &q.sel)?;
+        let wdb = webindex::default_path(&state.db_path);
+        let md = report::dossier_with(&store, &q.sel, Some(&wdb))?;
         Ok(json!({ "selector": q.sel, "markdown": md }))
     })()?;
     Ok(Json(v))
@@ -359,7 +365,8 @@ async fn self_audit(State(state): State<AppState>, Query(q): Query<AuditQ>) -> A
 async fn report_html(State(state): State<AppState>, Query(q): Query<SelQ>) -> ApiResult {
     let body = (|| -> Result<String> {
         let store = lock(&state)?;
-        report::html(&store, &q.sel)
+        let wdb = webindex::default_path(&state.db_path);
+        report::html_with(&store, &q.sel, Some(&wdb))
     })()?;
     Ok(Json(json!({ "selector": q.sel, "html": body })))
 }
@@ -576,6 +583,165 @@ struct WebQ {
     proxy: Option<String>,
     #[serde(default)]
     save: Option<u8>,
+}
+
+#[derive(Deserialize, Default)]
+struct HybridQ {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn hybrid_get(State(state): State<AppState>, Query(q): Query<HybridQ>) -> ApiResult {
+    let query = q.q.unwrap_or_default();
+    let limit = q.limit.unwrap_or(20).clamp(1, 500);
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        hybrid::hybrid_search(&store, &query, limit)
+    })()?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize, Default)]
+struct InvestQ {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    deep: Option<u8>,
+    #[serde(default)]
+    engines: Option<String>,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    city: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    fetch: Option<usize>,
+    #[serde(default)]
+    timeout: Option<u64>,
+    #[serde(default)]
+    depth: Option<usize>,
+    #[serde(default)]
+    pivots: Option<usize>,
+    #[serde(default)]
+    max_searches: Option<usize>,
+    #[serde(default)]
+    max_seconds: Option<u64>,
+    #[serde(default)]
+    save: Option<u8>,
+    #[serde(default)]
+    proxy: Option<String>,
+}
+
+async fn investigate_get(State(state): State<AppState>, Query(q): Query<InvestQ>) -> ApiResult {
+    let opts = netplan::SearchOpts {
+        mode: q.mode.unwrap_or_else(|| "balanced".into()),
+        deep: q.deep.unwrap_or(0) != 0,
+        engines: q
+            .engines
+            .as_deref()
+            .map(|s| s.split(',').map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty()).collect())
+            .unwrap_or_default(),
+        since: q.since,
+        lang: q.lang,
+        region: q.region,
+        limit: q.limit.unwrap_or(6).clamp(1, 100),
+        city: q.city,
+        fetch: q.fetch,
+        timeout: q.timeout,
+        max_seconds: None,
+        proxy: q.proxy,
+    };
+    let iopts = netpivot::InvestigateOpts {
+        depth: q.depth.unwrap_or(2).clamp(1, 3),
+        max_pivots: q.pivots.unwrap_or(3).clamp(1, 8),
+        max_searches: q.max_searches.unwrap_or(6).clamp(1, 20),
+        max_seconds: q.max_seconds.unwrap_or(60).clamp(5, 300),
+        save: q.save.unwrap_or(0) != 0,
+        ..netpivot::InvestigateOpts::default()
+    };
+    let web_db = iopts.save.then(|| webindex::default_path(&state.db_path));
+    let query = q.q.unwrap_or_default();
+    let v = tokio::task::spawn_blocking(move || netpivot::investigate(&query, &opts, &iopts, web_db.as_deref()))
+        .await
+        .map_err(|e| ApiError::bad(format!("task: {e}")))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize, Default)]
+struct GraphQ {
+    #[serde(default)]
+    sel: Option<String>,
+    #[serde(default)]
+    hops: Option<usize>,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+async fn graph_get(State(state): State<AppState>, Query(q): Query<GraphQ>) -> ApiResult {
+    let sel = q.sel.unwrap_or_default();
+    let hops = q.hops.unwrap_or(2).clamp(1, 3);
+    let fmt = q.format.unwrap_or_else(|| "json".into());
+    let v = (|| -> Result<Value> {
+        let store = lock(&state)?;
+        let res = resolve::resolve(&store, &sel, hops)?;
+        let a = graphx::analyze(&res);
+        let mut out = graphx::as_json(&res, &a);
+        if let Some(o) = out.as_object_mut() {
+            o.insert("selector".into(), json!(sel));
+            let ex = match fmt.as_str() {
+                "graphml" => Some(graphx::graphml(&res)),
+                "gexf" => Some(graphx::gexf(&res)),
+                "dot" => Some(graphx::dot(&res)),
+                _ => None,
+            };
+            if let Some(t) = ex {
+                o.insert("format".into(), json!(fmt));
+                o.insert("export".into(), json!(t));
+            }
+        }
+        Ok(out)
+    })()?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize, Default)]
+struct WebdbQ {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    sel: Option<String>,
+    #[serde(default)]
+    domain: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    days: Option<u32>,
+}
+
+async fn webdb_get(State(state): State<AppState>, Query(q): Query<WebdbQ>) -> ApiResult {
+    let wdb = webindex::default_path(&state.db_path);
+    let limit = q.limit.unwrap_or(30).clamp(1, 500);
+    let v = match q.action.as_deref().unwrap_or("history") {
+        "history" => json!({ "history": webindex::history(&wdb, limit)? }),
+        "search" => json!({ "query": q.q.clone().unwrap_or_default(), "pages": webindex::search_pages(&wdb, q.q.as_deref().unwrap_or(""), limit)? }),
+        "entity" => json!({ "selector": q.sel.clone().unwrap_or_default(), "mentions": webindex::find_entity(&wdb, q.sel.as_deref().unwrap_or(""), limit)? }),
+        "docs" => json!({ "documents": webindex::list_documents(&wdb, q.domain.as_deref(), limit)? }),
+        "stats" => webindex::stats(&wdb)?,
+        "prune" => webindex::prune(&wdb, q.days.unwrap_or(30))?,
+        other => return Err(ApiError::bad(format!("unknown action: {other}"))),
+    };
+    Ok(Json(v))
 }
 
 async fn web_engines() -> ApiResult {

@@ -4,10 +4,13 @@
 
 ``sablegrit // local-first person-graph engine``
 
-Локальный OSINT-движок: индексируешь собственные слитые дампы, ищешь по ним
-за миллисекунды, тянешь метаданные из медиа, сводишь найденное в досье.
-Индекс и всё собранное живут на твоём диске; сетевые модули — только явный
-пассивный публичный GET, содержимое дампов наружу не уходит.
+Локальный OSINT-движок: индексируешь собственные слитые дампы и документы
+(PDF/ZIP/DOCX/OCR), ищешь по ним за миллисекунды, тянешь метаданные из медиа,
+сводишь найденное в досье. В 0.3.0 добавлены федеративный веб-поиск с
+проверкой страниц и архивом `web.db`, обход пивотов, гибридный поиск,
+графовая аналитика, фото-пайплайн и батч-прогоны. Индекс и всё собранное живут
+на твоём диске; сетевые модули — только явный пассивный публичный GET,
+содержимое дампов наружу не уходит.
 
 Установка, MCP, dashboard и безопасность — в [английском README](../README.md).
 Ниже — подробное описание волн, сборка, полный список команд и API.
@@ -31,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/instal
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.2.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.3.0 mcp
 ```
 
 MCP-сервер подключается одной командой (Claude Code):
@@ -44,7 +47,7 @@ claude mcp add sablegrit -- sablegrit mcp --db "$HOME/sablegrit.db"
 как `io.github.MyNameIsNikki/sablegrit` — без своего бинаря, только Docker:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.2.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.3.0 mcp
 ```
 
 Подробности для Claude Desktop, VS Code и Cursor — в [docs/MCP.md](MCP.md).
@@ -366,6 +369,51 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   зацепки для ручной сверки, а не доказательство; основание обработки и
   соблюдение закона — на пользователе (см. `consent`, `audit`, `evidence`).
 
+**Волна 19 — монстр-апдейт (0.3.0)**
+
+- **Коннекторы (18)**: к ключевым добавлены GitLab, Reddit (JSON), Keybase
+  (профиль + proofs), Steam, Gravatar (SHA-256), RDAP и DNS-over-HTTPS
+  (MX/TXT, SPF); `handle_from_url` понимает keybase.io и steamcommunity.com.
+  Без ключей — 15 коннекторов, по-прежнему только публичные GET.
+- **`webdb`**: читаем `web.db` — `history`, `search` (FTS5 + сниппеты),
+  `entity` (сущности/URL/рыхлый LIKE), `docs`, `stats`, `prune --days N`
+  (retention: удаляет устаревшие документы/хиты/сущности, чистит FTS).
+  Хелперы `webindex::{history,search_pages,find_entity,list_documents,stats,prune}`;
+  `extract_entities` теперь достаёт и username из URL-токенов.
+- **`investigate`**: BFS-обход пивотов (`--depth` 1–3, `--pivots`, `--max-searches`,
+  `--max-seconds`, `--save`): общий дедлайн, дочерние запросы в fast-режиме,
+  посещённые селекторы не повторяются; результат — `nodes` (селектор, tier'ы,
+  top hits, статистика), `edges` (какой пивот откуда), `stats.truncated/budget_hit`.
+- **`extract` и `ingest --ocr`**: свой потоковый экстрактор текста — PDF
+  (FlateDecode, Tj/TJ literal/hex, UTF-16BE), ZIP (свой central-directory ридер,
+  stored/deflate, лимиты 512 файлов/4 МБ файл/24 МБ всего), DOCX/XLSX/PPTX,
+  ODT/ODS, TAR, GZ/TGZ, HTML, RTF, EML, текст; картинки — локальный tesseract
+  (`--ocr`, `SABLEGRIT_OCR_LANG`, по умолчанию eng+rus, fallback eng, таймаут
+  90 с). `ingest` раскладывает извлечённые строки в записи (email, phone,
+  username/hash-эвристики), пишет `warnings`. Всё локально.
+- **`graph`**: взвешенный PageRank, betweenness (Brandes), компоненты,
+  label-propagation сообщества, modularity, хабы; экспорт `.graphml`, `.gexf`,
+  `.dot`/`.gv`, `.json`; `--strict`/consent как у `resolve`.
+- **Досье v2**: `dossier`/`dossier --html` подмешивают секцию «Открытый веб»
+  из `web.db` (по сущности/URL/тексту) и «Графовая аналитика»; те же данные в
+  `/api/dossier`, `/api/report.html` и MCP-ресурсе.
+- **`photos`**: рекурсивный скан фото/видео: sha256-дубли, dHash near-dup
+  (Hamming ≤ 10) и face-сигнатуры (union-find, порог `--threshold`), EXIF/GPS
+  кластеры мест (~100 м), опциональный OCR, отчёты `--geojson` (GeoJSON),
+  `--kml` (KML), `--html` (автономная карта-отчёт), `--json`, `--out`.
+- **`hybrid`**: офлайн-поиск без моделей — FTS5-лексика + RU/EN расширение
+  концептов (email/phone/username/name/password/address/ip/social/leak/person),
+  транслит, косинус по символьным триграммам; скор 0.62·lex + 0.30·sem + бонус
+  концептов; `GET /api/hybrid?q=&limit=`, MCP `sablegrit_hybrid`.
+- **`batch`**: прогон списка селекторов (TXT/CSV, `#`-комментарии, resume по
+  JSONL, `--no-resume`, `--max-lines`) в `hybrid|web|investigate` с JSONL-
+  результатом и итогом; MCP `sablegrit_batch`.
+- **API**: `GET /api/hybrid`, `/api/investigate`, `/api/graph?sel=&hops=&format=`,
+  `/api/webdb?action=history|search|entity|docs|stats|prune&…`.
+- **MCP**: 22 read-only tools — добавлены `sablegrit_hybrid`,
+  `sablegrit_investigate`, `sablegrit_graph`, `sablegrit_extract`,
+  `sablegrit_photos`, `sablegrit_batch`.
+
 ## Сборка
 
 ```bash
@@ -469,6 +517,17 @@ sablegrit plugin all example.com
 # STIX 2.1 bundle для SOC/CTI
 sablegrit stix username:bobby --out bobby.stix.json
 
+# волна 19: веб-архив, пивоты, гибрид, граф, фото, извлечение, батч
+sablegrit --db leaks.db investigate username:bobby --depth 2 --max-searches 6 --save
+sablegrit --db leaks.db webdb history --limit 20
+sablegrit --db leaks.db webdb search alice --json
+sablegrit --db leaks.db hybrid "утечка пароль" --json
+sablegrit --db leaks.db graph username:bobby --out bobby.graphml
+sablegrit --db leaks.db ingest ./документы --source docs --ocr
+sablegrit --db leaks.db extract report.pdf --json
+sablegrit --db leaks.db photos ./фото --geojson places.geojson --html map.html
+sablegrit --db leaks.db batch selectors.txt --kind investigate --out results.jsonl
+
 # локальный dashboard
 sablegrit --db leaks.db serve --port 6767
 ```
@@ -494,7 +553,9 @@ VECTORS (telegram + WMN + плагины), WATCH, метаданные (path и�
 `POST /api/upload?name=&source=`, `GET /api/uploads`, `DELETE /api/source?name=`,
 `/api/search?q=&source=`, `/api/name?q=&city=&offline=1`,
 `/api/web?q=&mode=&deep=&engines=&since=&lang=&region=&limit=&city=&fetch=&
-timeout=&max_seconds=&proxy=&save=`, `/api/web/engines`.
+timeout=&max_seconds=&proxy=&save=`, `/api/web/engines`,
+`/api/hybrid?q=&limit=`, `/api/investigate?q=&depth=&pivots=&max_searches=&
+max_seconds=&…`, `/api/graph?sel=&hops=&format=`, `/api/webdb?action=&…`.
 
 ## Селекторы
 
@@ -508,7 +569,13 @@ src/
   main.rs      CLI (clap)
   models.rs    Record, Kind, summarize
   store.rs     SQLite + FTS5 + реестр загрузок (ingestions)
-  ingest.rs    csv/txt/sqlite + нормализация
+  ingest.rs    csv/txt/sqlite/документы/архивы/OCR + нормализация
+  extract.rs   локальное извлечение текста: PDF/ZIP/Office/TAR/GZ/HTML/RTF/EML/OCR
+  hybrid.rs    гибридный поиск: FTS5 + концепты RU/EN + транслит + триграммы
+  netpivot.rs  investigate: BFS-обход пивотов с общим дедлайном
+  batch.rs     батч-прогоны селекторов с resume (JSONL)
+  graphx.rs    графовая аналитика + экспорт GraphML/GEXF/DOT/JSON
+  photos.rs    фото-пайплайн: dHash, EXIF/GPS, лица, GeoJSON/KML/HTML
   verify.rs    corroboration + confidence
   resolve.rs   кластеры, граф, таймлайн, scoring
   crawl.rs     безопасный fetch + robots + wayback
@@ -517,13 +584,13 @@ src/
   namefind.rs  поиск по ФИО: индекс, транслит, профили, фото-кандидаты
   search.rs    сильный поиск: токены, префиксы, транслит, телефоны, fuzzy, facets
   netplan.rs   план веб-поиска: типы селекторов, варианты, бюджеты
-  connectors.rs коннекторы публичного веб-поиска (8 без ключей + SearXNG/Brave/Google CSE)
+  connectors.rs 18 коннекторов публичного веб-поиска (15 без ключей + SearXNG/Brave/Google CSE)
   netmatch.rs  нормализация и матчинг селектора в тексте
   neteval.rs   уровни совпадений T0–T3 и объяснения
   netrank.rs   RRF-слияние, дедупликация, доверие источников
   netsearch.rs оркестрация веб-поиска, проверка страниц, фасеты, пивоты
   webindex.rs  web.db: прогоны, хиты, снимки, сущности, FTS5
-  mcp.rs       MCP-сервер: stdio + POST /mcp, 16 read-only tools
+  mcp.rs       MCP-сервер: stdio + POST /mcp, 22 read-only tools
   watch.rs     watchlist и алерты по изменениям индекса
   tui.rs       терминальный дашборд (ratatui)
   telegram.rs  публичный t.me профиль/канал
@@ -574,6 +641,10 @@ src/
   и собственный proxy-пул вместо одного прокси.
 - Детектор лиц (YuNet) перед эмбеддингом: сейчас берётся центр-кроп кадра.
 - Экспорт: MISP push в живой инстанс, OpenCTI, PDF-отчёт по делу с вложениями.
+- Веб-мониторинг: дифференциальный watch по `web.db` с вебхуками и
+  расписанием (сейчас есть `watch` по локальному индексу и `batch`).
+- ONNX-эмбеддинги в `hybrid` для семантического реранкера top-N (сейчас
+  гибрид полностью офлайновый и без моделей).
 
 ## Лицензия
 

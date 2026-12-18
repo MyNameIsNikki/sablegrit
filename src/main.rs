@@ -1,9 +1,13 @@
 mod audit;
+mod batch;
 mod consent;
 mod crawl;
 mod engines;
 mod evidence;
+mod extract;
 mod face;
+mod graphx;
+mod hybrid;
 mod ingest;
 mod mcp;
 mod connectors;
@@ -14,9 +18,11 @@ mod namefind;
 mod neteval;
 mod netmatch;
 mod netplan;
+mod netpivot;
 mod netrank;
 mod netsearch;
 mod pdf;
+mod photos;
 mod plugins;
 mod report;
 mod resolve;
@@ -62,11 +68,29 @@ struct Cli {
 enum Cmd {
     /// Ingest one or more leaked dumps (csv/tsv/txt/sqlite).
     Ingest {
-        /// File or directory of dumps.
+        /// File or directory of dumps. Supports txt/csv/tsv/sqlite, pdf, zip,
+        /// tar, gz, docx/xlsx/pptx/odt, html, rtf and images (with --ocr).
         path: PathBuf,
         /// Logical source label recorded on every row.
         #[arg(long)]
         source: String,
+        /// Run local OCR (tesseract) on images; never uploaded anywhere.
+        #[arg(long)]
+        ocr: bool,
+    },
+
+    /// Extract text and entities from one file (pdf/zip/docx/xlsx/tar/ocr...).
+    Extract {
+        path: PathBuf,
+        /// Run local OCR on images or scanned PDFs when tesseract is present.
+        #[arg(long)]
+        ocr: bool,
+        /// Print only extracted text.
+        #[arg(long)]
+        plain: bool,
+        /// JSON output with kinds, parts, warnings, text length and preview.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Exact lookup by selector: email:, phone:, username:, hash:.
@@ -137,6 +161,22 @@ enum Cmd {
         #[arg(long, default_value_t = 2)]
         hops: usize,
         /// Refuse to resolve unless a legal basis is recorded for the subject.
+        #[arg(long)]
+        strict: bool,
+    },
+
+    /// Graph analytics for a resolution: components, PageRank, betweenness,
+    /// communities, modularity; export GraphML/GEXF/DOT.
+    Graph {
+        selector: String,
+        /// How many identifier hops to expand (1..=3).
+        #[arg(long, default_value_t = 2)]
+        hops: usize,
+        /// Export graph to .graphml/.gexf/.dot/.json (by extension).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
         #[arg(long)]
         strict: bool,
     },
@@ -368,6 +408,35 @@ enum Cmd {
         json: bool,
     },
 
+    /// Photo/media intelligence: dHash, EXIF/GPS, face regions, near-duplicate
+    /// clusters, optional local OCR; exports GeoJSON/KML/HTML.
+    Photos {
+        path: PathBuf,
+        /// Do not descend into subdirectories.
+        #[arg(long)]
+        no_recursive: bool,
+        /// Run local OCR (tesseract) over images when present.
+        #[arg(long)]
+        ocr: bool,
+        /// Face-signature similarity threshold for near-duplicate clusters.
+        #[arg(long, default_value_t = 0.88)]
+        threshold: f32,
+        /// Write JSON report to this file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Write GeoJSON of geotagged photos.
+        #[arg(long)]
+        geojson: Option<PathBuf>,
+        /// Write KML placemarks.
+        #[arg(long)]
+        kml: Option<PathBuf>,
+        /// Write standalone HTML report.
+        #[arg(long)]
+        html: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Evidence-grade case folder with a hash-chained custody log.
     Evidence {
         #[command(subcommand)]
@@ -394,6 +463,120 @@ enum Cmd {
         cmd: WatchCmd,
     },
 
+    /// Deep pivot expansion: search the selector, then search its best pivots up to --depth hops.
+    Investigate {
+        /// Email, phone, @username, full name, hash, domain, URL or free text.
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// Search budget: fast, balanced or deep.
+        #[arg(long, default_value = "balanced")]
+        mode: String,
+        /// Shorthand for --mode deep.
+        #[arg(long)]
+        deep: bool,
+        /// Comma-separated connector ids (default: all available).
+        #[arg(long)]
+        engines: Option<String>,
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        lang: Option<String>,
+        #[arg(long)]
+        region: Option<String>,
+        #[arg(long)]
+        city: Option<String>,
+        /// Maximum hits shown per node in the summary.
+        #[arg(long, default_value_t = 6)]
+        limit: usize,
+        /// Top pages fetched for verification per node (default by mode).
+        #[arg(long)]
+        fetch: Option<usize>,
+        #[arg(long)]
+        timeout: Option<u64>,
+        #[arg(long)]
+        proxy: Option<String>,
+        /// Pivot hops below the root selector (0..=3).
+        #[arg(long, default_value_t = 2)]
+        depth: usize,
+        /// Maximum pivots expanded per node (1..=6).
+        #[arg(long, default_value_t = 3)]
+        pivots: usize,
+        /// Maximum searches overall, root included (1..=20).
+        #[arg(long, default_value_t = 6)]
+        max_searches: usize,
+        /// Wall-clock budget for the whole chain, seconds (5..=300).
+        #[arg(long, default_value_t = 60)]
+        max_seconds: u64,
+        /// Save every search, hit, snapshot and entity into web.db.
+        #[arg(long)]
+        save: bool,
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Inspect the saved open-web store (`web.db` beside the local index).
+    Webdb {
+        #[command(subcommand)]
+        cmd: WebdbCmd,
+    },
+
+    /// Hybrid local search: strong lexical search + RU/EN concept expansion +
+    /// character-trigram cosine rerank (translit-aware, offline, model-free).
+    Hybrid {
+        /// Query in Russian or English, e.g. "почта иванова" or "ник vasya".
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// Maximum hits (1..=500).
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Batch-run a selector list (one per line, CSV first column accepted)
+    /// through local hybrid search, open-web search, or deep pivot
+    /// investigation. Appends to JSONL after every line; reruns resume and
+    /// skip selectors already present.
+    Batch {
+        /// Input file with selectors (email:/phone:/username:/… or free text).
+        input: PathBuf,
+        /// hybrid (local), web (open web) or investigate (pivot chain).
+        #[arg(long, default_value = "hybrid")]
+        kind: String,
+        /// Search budget for web kind: fast, balanced, deep.
+        #[arg(long, default_value = "fast")]
+        mode: String,
+        /// Max hits/items per selector.
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        /// Pages to fetch for web/investigate kinds.
+        #[arg(long)]
+        fetch: Option<usize>,
+        /// Per-request timeout, seconds.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Per-selector wall-clock budget, seconds.
+        #[arg(long)]
+        max_seconds: Option<u64>,
+        /// Save web runs/hits/snapshots to web.db.
+        #[arg(long)]
+        save: bool,
+        /// JSONL output file (created/appended).
+        #[arg(long, default_value = "batch-results.jsonl")]
+        out: PathBuf,
+        /// Ignore existing output and process from scratch.
+        #[arg(long)]
+        no_resume: bool,
+        /// Safety cap on number of input selectors.
+        #[arg(long, default_value_t = 10000)]
+        max_lines: usize,
+        /// Print summary JSON at the end.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Show watchlist alerts (unread by default).
     Alerts {
         #[arg(long)]
@@ -403,6 +586,54 @@ enum Cmd {
         /// Mark every unread alert as seen.
         #[arg(long)]
         ack: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum WebdbCmd {
+    /// Saved search runs, newest first.
+    History {
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Full-text search over fetched page snapshots.
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Documents and entities tied to a selector (email:/phone:/username:/domain:/url:).
+    Entity {
+        selector: String,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stored documents, optionally filtered by domain or URL substring.
+    Docs {
+        #[arg(long)]
+        domain: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Store totals and top domains.
+    Stats {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete documents older than N days (queries and connector runs remain).
+    Prune {
+        #[arg(long, default_value_t = 180)]
+        days: u32,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -690,14 +921,18 @@ fn real_main() -> Result<()> {
     let mut store = Store::open(&cli.db)?;
 
     match cli.cmd {
-        Cmd::Ingest { path, source } => {
+        Cmd::Ingest {
+            path,
+            source,
+            ocr,
+        } => {
             let files = collect_files(&path)?;
             if files.is_empty() {
                 eprintln!("[!] no ingestable files under {}", path.display());
                 return Ok(());
             }
             for f in files {
-                let stats = ingest::ingest_path(&mut store, &f, &source)?;
+                let stats = ingest::ingest_path_ocr(&mut store, &f, &source, ocr)?;
                 let (name, format, sha, size) = ingest::file_meta(&f)?;
                 store.record_ingestion(
                     &source,
@@ -710,15 +945,55 @@ fn real_main() -> Result<()> {
                     &report::now_iso8601(),
                 )?;
                 println!(
-                    "[+] {}: {} строк, {} записано · {} · sha256 {}…",
+                    "[+] {}: строк {}, записано {} · {} · sha256 {}…",
                     f.display(),
                     stats.lines,
                     stats.written,
                     format,
                     &sha[..16.min(sha.len())]
                 );
+                for w in &stats.warnings {
+                    eprintln!("    [!] {w}");
+                }
             }
             println!("[=] всего в индексе: {}", store.total()?);
+        }
+
+        Cmd::Extract {
+            path,
+            ocr,
+            plain,
+            json,
+        } => {
+            let ex = extract::extract_file(&path, ocr);
+            if json {
+                let v = serde_json::json!({
+                    "path": path.display().to_string(),
+                    "kind": ex.kind,
+                    "parts": ex.parts,
+                    "chars": ex.text.chars().count(),
+                    "warnings": ex.warnings,
+                    "preview": ex.text.chars().take(2000).collect::<String>(),
+                });
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else if plain {
+                println!("{}", ex.text);
+            } else {
+                println!(
+                    "[+] {}: kind {}, parts {}, chars {}",
+                    path.display(),
+                    ex.kind,
+                    ex.parts,
+                    ex.text.chars().count()
+                );
+                for w in &ex.warnings {
+                    eprintln!("[!] {w}");
+                }
+                let preview: String = ex.text.chars().take(1500).collect();
+                if !preview.is_empty() {
+                    println!("--- preview ---\n{preview}");
+                }
+            }
         }
 
         Cmd::Lookup { selector, json } => {
@@ -858,10 +1133,11 @@ fn real_main() -> Result<()> {
                 );
                 return Ok(());
             }
+            let wdb = webindex::default_path(&cli.db);
             let body = if html {
-                report::html(&store, &selector)?
+                report::html_with(&store, &selector, Some(&wdb))?
             } else {
-                report::dossier(&store, &selector)?
+                report::dossier_with(&store, &selector, Some(&wdb))?
             };
             match out {
                 Some(p) => {
@@ -882,6 +1158,74 @@ fn real_main() -> Result<()> {
             let mut v = resolve::as_json(&res);
             v["legal_basis"] = json!(consent::label(basis.as_ref()));
             println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+
+        Cmd::Graph {
+            selector,
+            hops,
+            out,
+            json,
+            strict,
+        } => {
+            let basis = consent::require(&store, &selector, strict)?;
+            let res = resolve::resolve(&store, &selector, hops)?;
+            let a = graphx::analyze(&res);
+            let mut exported = None;
+            if let Some(p) = &out {
+                exported = Some((p.display().to_string(), graphx::export(&res, p)?));
+            }
+            if json {
+                let mut v = graphx::as_json(&res, &a);
+                v["legal_basis"] = json!(consent::label(basis.as_ref()));
+                if let Some((p, k)) = &exported {
+                    v["exported"] = json!({"path": p, "format": k});
+                }
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!(
+                    "[graph] {} · nodes {} · edges {} · density {:.3} · clusters {} · communities {} · modularity {:.3}",
+                    res.selector,
+                    a.nodes,
+                    a.edges,
+                    a.density,
+                    a.components.len(),
+                    a.communities.len(),
+                    a.modularity
+                );
+                println!("legal basis: {}", consent::label(basis.as_ref()));
+                println!("--- top PageRank ---");
+                for (l, s) in a.pagerank.iter().take(10) {
+                    println!("  {s:.4}  {l}");
+                }
+                if a.betweenness.iter().any(|(_, s)| *s > 0.0) {
+                    println!("--- top betweenness ---");
+                    for (l, s) in a.betweenness.iter().take(10) {
+                        if *s > 0.0 {
+                            println!("  {s:.4}  {l}");
+                        }
+                    }
+                }
+                if !a.top_hubs.is_empty() {
+                    println!("--- hubs ---\n  {}", a.top_hubs.join(", "));
+                }
+                for c in a.communities.iter().take(6) {
+                    let kinds: Vec<String> = c
+                        .top_kinds
+                        .iter()
+                        .map(|(k, n)| format!("{k}:{n}"))
+                        .collect();
+                    println!(
+                        "  community #{} ({} nodes, {}): {}",
+                        c.id,
+                        c.size,
+                        kinds.join(" "),
+                        c.nodes.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+                    );
+                }
+                if let Some((p, k)) = &exported {
+                    println!("[+] exported {k} → {p}");
+                }
+            }
         }
 
         Cmd::Subject { cmd } => match cmd {
@@ -947,6 +1291,65 @@ fn real_main() -> Result<()> {
                     }
                 }
                 println!("[!] это сравнение внешнего вида, не распознавание лиц — сверяй глазами");
+            }
+        }
+
+        Cmd::Photos {
+            path,
+            no_recursive,
+            ocr,
+            threshold,
+            out,
+            geojson,
+            kml,
+            html,
+            json,
+        } => {
+            let opts = photos::ScanOpts {
+                recursive: !no_recursive,
+                ocr,
+                threshold,
+                ..Default::default()
+            };
+            let report = photos::run(
+                &path,
+                &opts,
+                out.as_deref(),
+                geojson.as_deref(),
+                kml.as_deref(),
+                html.as_deref(),
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                let s = &report["stats"];
+                println!(
+                    "[photos] scanned {} · images {} · media {} · gps {} · faces {} · ocr {} · exact dupes {} · near dupes {} ({} clusters)",
+                    report["scanned"],
+                    s["images"],
+                    s["media"],
+                    s["with_gps"],
+                    s["with_faces"],
+                    s["with_ocr"],
+                    s["exact_duplicates"],
+                    s["near_duplicates"],
+                    s["duplicate_clusters"]
+                );
+                if let Some(places) = report["places"].as_array() {
+                    for p in places.iter().take(10) {
+                        println!(
+                            "  place {}, {}: {} photo(s)",
+                            p["lat"],
+                            p["lon"],
+                            p["photos"].as_array().map(|a| a.len()).unwrap_or(0)
+                        );
+                    }
+                }
+                for (label, p) in [("json", &out), ("geojson", &geojson), ("kml", &kml), ("html", &html)] {
+                    if let Some(p) = p {
+                        println!("[+] wrote {label} → {}", p.display());
+                    }
+                }
             }
         }
 
@@ -1198,6 +1601,256 @@ fn real_main() -> Result<()> {
 
         Cmd::Web { query, mode, deep, engines, since, lang, region, limit, city, fetch, timeout, max_seconds, proxy, save, json } => {
             run_web_cmd(&cli.db, WebArgs { query, mode, deep, engines, since, lang, region, limit, city, fetch, timeout, max_seconds, proxy, save, json })?;
+        }
+
+        Cmd::Hybrid { query, limit, json } => {
+            let q = query.join(" ");
+            let v = hybrid::hybrid_search(&store, &q, limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!(
+                    "[=] hybrid «{}» · {} хитов (из {}) · {} мс · concepts: {}",
+                    q,
+                    v["returned"],
+                    v["total"],
+                    v["took_ms"],
+                    v["concepts"].as_array().map(|a| a.len()).unwrap_or(0)
+                );
+                for h in v["hits"].as_array().into_iter().flatten() {
+                    let r = &h["record"];
+                    let mut bits: Vec<String> = Vec::new();
+                    for (k, lab) in [("email", "email"), ("phone", "phone"), ("username", "@"), ("name", "name")] {
+                        if let Some(s) = r[k].as_str() {
+                            bits.push(format!("{lab}{s}"));
+                        }
+                    }
+                    println!(
+                        "  {:>4}  lex {:.2} sem {:.2}  {}  [{}]",
+                        h["score"].as_f64().unwrap_or(0.0) * 100.0,
+                        h["lexical"].as_f64().unwrap_or(0.0),
+                        h["semantic"].as_f64().unwrap_or(0.0),
+                        bits.join(" · "),
+                        h["matched_fields"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(","))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+        }
+
+        Cmd::Batch { input, kind, mode, limit, fetch, timeout, max_seconds, save, out, no_resume, max_lines, json } => {
+            let opts = batch::BatchOpts {
+                kind,
+                mode,
+                limit: limit.clamp(1, 500),
+                fetch,
+                timeout,
+                max_seconds,
+                save,
+                out,
+                resume: !no_resume,
+                max_lines: max_lines.clamp(1, 1_000_000),
+            };
+            let wdb = webindex::default_path(&cli.db);
+            let v = batch::run(&store, &input, &opts, Some(&wdb))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!(
+                    "[+] batch {}: {} всего, {} обработано, {} пропущено (resume), {} ошибок, {} хитов, T0/T1 {} · {} мс → {}",
+                    v["kind"], v["total"], v["processed"], v["skipped"], v["failed"], v["hits"], v["strong"], v["elapsed_ms"], v["out"]
+                );
+            }
+        }
+
+        Cmd::Investigate { query, mode, deep, engines, since, lang, region, city, limit, fetch, timeout, proxy, depth, pivots, max_searches, max_seconds, save, json } => {
+            let q = query.join(" ");
+            let parse_eng = |s: &Option<String>| -> Vec<String> {
+                s.as_deref()
+                    .map(|x| x.split(',').map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty()).collect())
+                    .unwrap_or_default()
+            };
+            let root_opts = netplan::SearchOpts {
+                mode, deep, engines: parse_eng(&engines), since, lang, region,
+                limit, city, fetch, timeout, max_seconds: Some(max_seconds), proxy,
+            };
+            let iopts = netpivot::InvestigateOpts {
+                depth, max_pivots: pivots, max_searches, max_seconds,
+                hits_per_node: limit, save,
+            };
+            let web_db = webindex::default_path(&cli.db);
+            let save_path = if save { Some(web_db.as_path()) } else { None };
+            let v = netpivot::investigate(&q, &root_opts, &iopts, save_path)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                let st = &v["stats"];
+                println!(
+                    "[=] investigate «{}»: {} запросов, {} узлов, {} связей, глубина {}/{} · {} ms{}",
+                    v["input"].as_str().unwrap_or(&q),
+                    st["searches"], st["nodes"], st["edges"],
+                    v["depth_reached"], v["depth_requested"], st["elapsed_ms"],
+                    if st["truncated"].as_bool() == Some(true) { " · обрезано бюджетом" } else { "" }
+                );
+                for n in v["nodes"].as_array().cloned().unwrap_or_default() {
+                    let lvl = n["level"].as_u64().unwrap_or(0);
+                    let stt = &n["stats"];
+                    println!(
+                        "\n[{}] {} · {} · режим {} · хитов {} (T0 {} T1 {} T2 {} T3 {}) · проверено {}/{}",
+                        lvl,
+                        n["selector"].as_str().unwrap_or(""),
+                        n["kind"].as_str().unwrap_or("?"),
+                        n["mode"].as_str().unwrap_or("?"),
+                        n["returned"],
+                        n["tiers"]["T0"], n["tiers"]["T1"], n["tiers"]["T2"], n["tiers"]["T3"],
+                        stt["verify_succeeded"], stt["verify_attempted"]
+                    );
+                    for h in n["top_hits"].as_array().cloned().unwrap_or_default() {
+                        println!(
+                            "    #{} [{}] {}{} — {}",
+                            h["rank"], h["tier"], h["title"].as_str().unwrap_or("(no title)"),
+                            if h["verified"].as_bool() == Some(true) { " ✓" } else { "" },
+                            h["url"].as_str().unwrap_or("")
+                        );
+                    }
+                    if let Some(saved) = n.get("saved").and_then(|s| s.get("db")).and_then(|s| s.as_str()) {
+                        println!("    web.db: {saved}");
+                    }
+                }
+                if let Some(edges) = v["edges"].as_array().filter(|a| !a.is_empty()) {
+                    println!("\n[+] переходы:");
+                    for e in edges {
+                        println!(
+                            "    {} --[{} {}]--> {}",
+                            e["from"].as_str().unwrap_or(""),
+                            e["via"]["kind"].as_str().unwrap_or("?"),
+                            e["via"]["value"].as_str().unwrap_or(""),
+                            e["to"].as_str().unwrap_or("")
+                        );
+                    }
+                }
+                if let Some(note) = v["notice"].as_str() {
+                    println!("\n[i] {note}");
+                }
+            }
+        }
+
+        Cmd::Webdb { cmd } => {
+            let path = webindex::default_path(&cli.db);
+            match cmd {
+                WebdbCmd::History { limit, json } => {
+                    let rows = webindex::history(&path, limit)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rows)?);
+                    } else if rows.is_empty() {
+                        println!("[=] web.db: прогонов пока нет — `sablegrit --db {} web \"...\" --save`", cli.db.display());
+                    } else {
+                        println!("[=] web.db: {} прогонов ({})", rows.len(), path.display());
+                        for r in &rows {
+                            println!(
+                                "  #{:<5} {:<20} {:<9} {:<8} {:<4} {} мс  {}",
+                                r["id"],
+                                r["ts"].as_str().unwrap_or(""),
+                                r["kind"].as_str().unwrap_or(""),
+                                r["mode"].as_str().unwrap_or(""),
+                                r["result_count"],
+                                r["elapsed_ms"],
+                                r["input"].as_str().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+                WebdbCmd::Search { query, limit, json } => {
+                    let rows = webindex::search_pages(&path, &query, limit)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rows)?);
+                    } else {
+                        println!("[=] webdb search «{}»: {} страниц", query, rows.len());
+                        for r in &rows {
+                            println!(
+                                "  #{} {} — {}",
+                                r["id"],
+                                r["title"].as_str().unwrap_or("(no title)"),
+                                r["url"].as_str().unwrap_or("")
+                            );
+                            if let Some(ex) = r["excerpt"].as_str() {
+                                println!("      {}", ex.replace('\n', " "));
+                            }
+                        }
+                    }
+                }
+                WebdbCmd::Entity { selector, limit, json } => {
+                    let rows = webindex::find_entity(&path, &selector, limit)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rows)?);
+                    } else {
+                        println!("[=] webdb entity «{}»: {} записей", selector, rows.len());
+                        for r in &rows {
+                            println!(
+                                "  {:<9} {:<28} {} — {}",
+                                r["kind"].as_str().unwrap_or("doc"),
+                                r["value"].as_str().unwrap_or(""),
+                                r["title"].as_str().unwrap_or(""),
+                                r["url"].as_str().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+                WebdbCmd::Docs { domain, limit, json } => {
+                    let rows = webindex::list_documents(&path, domain.as_deref(), limit)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rows)?);
+                    } else {
+                        println!("[=] webdb docs: {} документов", rows.len());
+                        for r in &rows {
+                            println!(
+                                "  #{:<5} {:<26} {} сним.{} — {}",
+                                r["id"],
+                                r["domain"].as_str().unwrap_or(""),
+                                r["url"].as_str().unwrap_or(""),
+                                if r["fetched"].as_i64().unwrap_or(0) == 1 { " ✓" } else { "" },
+                                r["title"].as_str().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+                WebdbCmd::Stats { json } => {
+                    let v = webindex::stats(&path)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!(
+                            "[=] web.db {}: запросов {} · документов {} (снимков {}) · хитов {} · сущностей {}",
+                            v["path"].as_str().unwrap_or(""),
+                            v["queries"],
+                            v["documents"],
+                            v["fetched"],
+                            v["hits"],
+                            v["entities"]
+                        );
+                        if let Some(tops) = v["top_domains"].as_array() {
+                            for t in tops {
+                                println!("  {:<30} {}", t["domain"].as_str().unwrap_or(""), t["documents"]);
+                            }
+                        }
+                    }
+                }
+                WebdbCmd::Prune { days, json } => {
+                    let v = webindex::prune(&path, days)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!(
+                            "[=] webdb prune: удалено документов {} старше {} (cutoff {})",
+                            v["documents_deleted"],
+                            days,
+                            v["cutoff"].as_str().unwrap_or("")
+                        );
+                    }
+                }
+            }
         }
 
         Cmd::Tg { target, posts } => {

@@ -1,6 +1,6 @@
 [package]
 name = "sablegrit"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Sablegrit — local-first OSINT leak index and person-graph engine"
 
@@ -21,6 +21,8 @@ hex = "0.4"
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "multipart", "socks"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
+flate2 = "1"
+regex = "1"
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "fs", "io-util"] }
 futures-util = "0.3"

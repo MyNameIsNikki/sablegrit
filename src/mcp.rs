@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use crate::store::Store;
 use crate::{
-    crawl, meta, misp, namefind, netplan, netsearch, plugins, report, resolve, telegram, verify,
-    watch, webindex, wmn,
+    crawl, extract, graphx, meta, misp, namefind, netpivot, netplan, netsearch, photos, plugins, report, resolve, telegram, verify,
+    watch, webindex, wmn, hybrid, batch,
 };
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -260,6 +260,86 @@ pub fn tool_defs() -> Value {
             json!(["query"])
         ),
         tool(
+            "sablegrit_hybrid",
+            "Hybrid local search over indexed records: strong lexical search (multi-token, translit, phones, typos) plus RU/EN concept expansion (email/почта, nick/ник, leak/утечка …) and character-trigram cosine rerank (translit-aware). Fully offline, model-free. Returns ranked hits with lexical/semantic scores, matched fields and concepts.",
+            json!({
+                "query": { "type": "string", "description": "Natural query in Russian or English, e.g. 'почта иванова' or 'ник vasya'" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 20 }
+            }),
+            json!(["query"])
+        ),
+        tool(
+            "sablegrit_investigate",
+            "Deep pivot chain over the open web: runs a root search, then BFS-expands top pivots (usernames, emails, phones, domains, hashes) into new searches within a shared wall-clock and search-count budget. Returns a graph of nodes (per-selector plans, tiers and top hits), edges with provenance (via which pivot), connector statuses and stats. Optionally saves every hop into web.db. Public GET only.",
+            json!({
+                "query": { "type": "string", "description": "Root selector or free text" },
+                "mode": { "type": "string", "enum": ["fast", "balanced", "deep"], "default": "balanced" },
+                "engines": { "type": "array", "items": { "type": "string" } },
+                "since": { "type": "string" },
+                "lang": { "type": "string" },
+                "region": { "type": "string" },
+                "city": { "type": "string" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 6 },
+                "fetch": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "timeout": { "type": "integer", "minimum": 3, "maximum": 30 },
+                "depth": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 },
+                "pivots": { "type": "integer", "minimum": 1, "maximum": 8, "default": 3, "description": "Max pivots expanded per node" },
+                "max_searches": { "type": "integer", "minimum": 1, "maximum": 20, "default": 6 },
+                "max_seconds": { "type": "integer", "minimum": 5, "maximum": 300, "default": 60 },
+                "save": { "type": "boolean", "default": false }
+            }),
+            json!(["query"])
+        ),
+        tool(
+            "sablegrit_graph",
+            "Graph analytics over the local identity resolution for a selector: connected components, weighted PageRank, Brandes betweenness, label-propagation communities with modularity, top hubs, plus exports (graphml/gexf/dot). Returns JSON analysis or raw export text.",
+            json!({
+                "selector": { "type": "string", "description": "email:/phone:/username:/hash: or raw value" },
+                "hops": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 },
+                "format": { "type": "string", "enum": ["json", "graphml", "gexf", "dot"], "default": "json" }
+            }),
+            json!(["selector"])
+        ),
+        tool(
+            "sablegrit_extract",
+            "Extract text from a local document/archive/image: PDF, ZIP, DOCX/XLSX/PPTX/ODT/ODS, TAR/GZ, HTML, RTF, EML, plain text; images via tesseract OCR when available and ocr=true. Returns kind, extracted text (capped in MCP response), part count and warnings. Pure local file read.",
+            json!({
+                "path": { "type": "string", "description": "Local file path" },
+                "ocr": { "type": "boolean", "default": false }
+            }),
+            json!(["path"])
+        ),
+        tool(
+            "sablegrit_photos",
+            "Scan a local folder of photos/videos: SHA-256, dimensions, perceptual dHash, face regions/signatures, EXIF/GPS, optional OCR; groups exact and near duplicates and GPS places. Read-only local scan.",
+            json!({
+                "path": { "type": "string", "description": "Folder to scan" },
+                "recursive": { "type": "boolean", "default": true },
+                "ocr": { "type": "boolean", "default": false },
+                "threshold": { "type": "number", "default": 0.88 },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 20000, "default": 2000 }
+            }),
+            json!(["path"])
+        ),
+        tool(
+            "sablegrit_batch",
+            "Batch-run a selector list file through hybrid local search, open-web search, or pivot investigation. Appends JSONL after each line to out and resumes by skipping selectors already present (unless no_resume). Per-selector errors do not abort the batch. Use kind=hybrid for fast fully-local batches, kind=web or investigate for network batches with save=true to persist to web.db.",
+            json!({
+                "input": { "type": "string", "description": "Input file with one selector per line" },
+                "kind": { "type": "string", "enum": ["hybrid", "web", "investigate"], "default": "hybrid" },
+                "mode": { "type": "string", "enum": ["fast", "balanced", "deep"], "default": "fast" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 10 },
+                "fetch": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "timeout": { "type": "integer", "minimum": 3, "maximum": 30 },
+                "max_seconds": { "type": "integer", "minimum": 5, "maximum": 300 },
+                "save": { "type": "boolean", "default": false },
+                "out": { "type": "string", "description": "JSONL output path (default batch-results.jsonl)" },
+                "no_resume": { "type": "boolean", "default": false },
+                "max_lines": { "type": "integer", "minimum": 1, "maximum": 1000000, "default": 10000 }
+            }),
+            json!(["input"])
+        ),
+        tool(
             "sablegrit_telegram",
             "Fetch a public t.me profile (title, bio, subscriber count, photo) and recent posts with dates and view counts. Accepts @username, a bare username, or t.me links. Public pages only; private channels and invite links are rejected.",
             json!({
@@ -398,14 +478,15 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
         }
         "sablegrit_dossier" => {
             let selector = arg_str(args, "selector").unwrap_or_default();
+            let wdb = crate::webindex::default_path(store.path());
             match arg_str(args, "format").unwrap_or("markdown") {
                 "stix" => Ok(json_text(&report::stix(store, selector)?)),
                 "misp" => Ok(json_text(&misp::event(store, selector)?)),
                 "html" => {
-                    let html = report::html(store, selector)?;
+                    let html = report::html_with(store, selector, Some(&wdb))?;
                     Ok(text(html))
                 }
-                _ => Ok(text(report::dossier(store, selector)?)),
+                _ => Ok(text(report::dossier_with(store, selector, Some(&wdb))?)),
             }
         }
         "sablegrit_wmn" => {
@@ -487,6 +568,96 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
                 None
             };
             let v = netsearch::search(query, &opts, web_db.as_deref())?;
+            Ok(json_text(&v))
+        }
+        "sablegrit_hybrid" => {
+            let query = arg_str(args, "query").unwrap_or_default();
+            let limit = arg_usize(args, "limit").unwrap_or(20).clamp(1, 500);
+            Ok(json_text(&hybrid::hybrid_search(store, query, limit)?))
+        }
+        "sablegrit_investigate" => {
+            let query = arg_str(args, "query").unwrap_or_default();
+            let mut engines = split_list(args, "engines");
+            for e in &mut engines {
+                *e = e.to_ascii_lowercase();
+            }
+            let opts = netplan::SearchOpts {
+                mode: arg_str(args, "mode").unwrap_or("balanced").to_string(),
+                deep: false,
+                engines,
+                since: arg_str(args, "since").map(|s| s.to_string()),
+                lang: arg_str(args, "lang").map(|s| s.to_string()),
+                region: arg_str(args, "region").map(|s| s.to_string()),
+                limit: arg_usize(args, "limit").unwrap_or(6).clamp(1, 100),
+                city: arg_str(args, "city").map(|s| s.to_string()),
+                fetch: arg_usize(args, "fetch"),
+                timeout: arg_usize(args, "timeout").map(|n| n as u64),
+                max_seconds: None,
+                proxy: None,
+            };
+            let iopts = netpivot::InvestigateOpts {
+                depth: arg_usize(args, "depth").unwrap_or(2).clamp(1, 3),
+                max_pivots: arg_usize(args, "pivots").unwrap_or(3).clamp(1, 8),
+                max_searches: arg_usize(args, "max_searches").unwrap_or(6).clamp(1, 20),
+                max_seconds: arg_usize(args, "max_seconds").unwrap_or(60).clamp(5, 300) as u64,
+                save: arg_bool(args, "save"),
+                ..netpivot::InvestigateOpts::default()
+            };
+            let web_db = if iopts.save { Some(webindex::default_path(store.path())) } else { None };
+            let v = netpivot::investigate(query, &opts, &iopts, web_db.as_deref())?;
+            Ok(json_text(&v))
+        }
+        "sablegrit_graph" => {
+            let selector = arg_str(args, "selector").unwrap_or_default();
+            let hops = arg_usize(args, "hops").unwrap_or(2).clamp(1, 3);
+            let res = resolve::resolve(store, selector, hops)?;
+            match arg_str(args, "format").unwrap_or("json") {
+                "graphml" => Ok(text(graphx::graphml(&res))),
+                "gexf" => Ok(text(graphx::gexf(&res))),
+                "dot" => Ok(text(graphx::dot(&res))),
+                _ => {
+                    let a = graphx::analyze(&res);
+                    Ok(json_text(&graphx::as_json(&res, &a)))
+                }
+            }
+        }
+        "sablegrit_extract" => {
+            let path = arg_str(args, "path").unwrap_or_default();
+            let ocr = arg_bool(args, "ocr");
+            let ex = extract::extract_file(Path::new(path), ocr);
+            let text: String = ex.text.chars().take(40_000).collect();
+            Ok(json_text(&json!({
+                "path": path, "kind": ex.kind, "parts": ex.parts,
+                "warnings": ex.warnings, "chars": ex.text.chars().count(), "text": text
+            })))
+        }
+        "sablegrit_photos" => {
+            let path = arg_str(args, "path").unwrap_or_default();
+            let opts = photos::ScanOpts {
+                recursive: args.get("recursive").and_then(|v| v.as_bool()).unwrap_or(true),
+                ocr: arg_bool(args, "ocr"),
+                threshold: args.get("threshold").and_then(|v| v.as_f64()).unwrap_or(0.88).clamp(0.5, 1.0) as f32,
+                max_files: arg_usize(args, "limit").unwrap_or(2000).clamp(1, 20_000),
+            };
+            let v = photos::scan(Path::new(path), &opts)?;
+            Ok(json_text(&v))
+        }
+        "sablegrit_batch" => {
+            let input = arg_str(args, "input").unwrap_or_default();
+            let opts = batch::BatchOpts {
+                kind: arg_str(args, "kind").unwrap_or("hybrid").to_string(),
+                mode: arg_str(args, "mode").unwrap_or("fast").to_string(),
+                limit: arg_usize(args, "limit").unwrap_or(10).clamp(1, 500),
+                fetch: arg_usize(args, "fetch"),
+                timeout: arg_usize(args, "timeout").map(|n| n as u64),
+                max_seconds: arg_usize(args, "max_seconds").map(|n| n as u64),
+                save: arg_bool(args, "save"),
+                out: PathBuf::from(arg_str(args, "out").unwrap_or("batch-results.jsonl")),
+                resume: !arg_bool(args, "no_resume"),
+                max_lines: arg_usize(args, "max_lines").unwrap_or(10_000).clamp(1, 1_000_000),
+            };
+            let wdb = webindex::default_path(store.path());
+            let v = batch::run(store, Path::new(input), &opts, Some(&wdb))?;
             Ok(json_text(&v))
         }
         "sablegrit_telegram" => {
@@ -635,7 +806,7 @@ fn resource_read(store: &Store, uri: &str) -> Result<Option<(&'static str, Strin
         "sources" => serde_json::to_string_pretty(&json!({ "sources": store.sources()? }))?,
         "watchlist" => serde_json::to_string_pretty(&watch::list(store)?)?,
         "alerts" => serde_json::to_string_pretty(&watch::alerts(store, false)?)?,
-        "dossier" if !selector.is_empty() => report::dossier(store, &selector)?,
+        "dossier" if !selector.is_empty() => report::dossier_with(store, &selector, Some(&crate::webindex::default_path(store.path())))?,
         "graph" if !selector.is_empty() => {
             serde_json::to_string_pretty(&resolve::as_json(&resolve::resolve(store, &selector, 2)?))?
         }

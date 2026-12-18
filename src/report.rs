@@ -1,8 +1,104 @@
 use anyhow::Result;
+use serde_json::Value;
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use crate::models::{Kind, Record};
 use crate::store::Store;
+
+/// Web evidence already stored in `web.db` (fetched pages, hits, entities).
+/// Missing database is not an error: dossiers work fully offline too.
+pub fn web_evidence(web_db: Option<&Path>, selector: &str, limit: usize) -> Vec<Value> {
+    let Some(p) = web_db else { return Vec::new() };
+    if !p.exists() {
+        return Vec::new();
+    }
+    crate::webindex::find_entity(p, selector, limit).unwrap_or_default()
+}
+
+fn web_md(rows: &[Value]) -> String {
+    let mut md = String::new();
+    md.push_str("\n## Открытый веб (web.db)\n\n");
+    if rows.is_empty() {
+        md.push_str("_Сохранённых упоминаний нет. Запусти `sablegrit web \"…\" --save`._\n");
+        return md;
+    }
+    for r in rows {
+        let url = r["url"].as_str().unwrap_or("");
+        let title = r["title"].as_str().unwrap_or(url);
+        let kind = r["kind"].as_str().unwrap_or("mention");
+        let val = r["value"].as_str().unwrap_or("");
+        md.push_str(&format!(
+            "- **{}** `{}` — [{}]({}){}\n",
+            kind,
+            val.replace('`', "'"),
+            title.replace(['[', ']'], " "),
+            url,
+            r["published"].as_str().map(|d| format!(" · {d}")).unwrap_or_default()
+        ));
+    }
+    md.push('\n');
+    md
+}
+
+fn graph_md(store: &Store, selector: &str) -> String {
+    let Ok(res) = crate::resolve::resolve(store, selector, 2) else {
+        return String::new();
+    };
+    let a = crate::graphx::analyze(&res);
+    let mut md = String::new();
+    md.push_str("\n## Графовая аналитика\n\n");
+    md.push_str(&format!(
+        "- Узлов: **{}**, связей: **{}**, плотность: {:.3}, компонент: {}, сообществ: {} (modularity {:.3})\n",
+        a.nodes,
+        a.edges,
+        a.density,
+        a.components.len(),
+        a.communities.len(),
+        a.modularity
+    ));
+    if !a.top_hubs.is_empty() {
+        md.push_str(&format!("- Хабы: {}\n", a.top_hubs.iter().take(5).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    if !a.pagerank.is_empty() {
+        let top: Vec<String> = a.pagerank.iter().take(5).map(|(n, v)| format!("{n} ({v:.3})")).collect();
+        md.push_str(&format!("- PageRank: {}\n", top.join(", ")));
+    }
+    if !a.betweenness.is_empty() {
+        let top: Vec<String> = a.betweenness.iter().take(5).map(|(n, v)| format!("{n} ({v:.2})")).collect();
+        md.push_str(&format!("- Betweenness: {}\n", top.join(", ")));
+    }
+    md.push('\n');
+    md
+}
+
+/// Dossier v2: local records + open-web evidence + graph analytics.
+pub fn dossier_with(store: &Store, selector: &str, web_db: Option<&Path>) -> Result<String> {
+    let mut md = dossier(store, selector)?;
+    let rows = web_evidence(web_db, selector, 25);
+    md.push_str(&web_md(&rows));
+    md.push_str(&graph_md(store, selector));
+    Ok(md)
+}
+
+/// Self-contained HTML dossier plus a web-evidence sidebar when available.
+pub fn html_with(store: &Store, selector: &str, web_db: Option<&Path>) -> Result<String> {
+    let mut h = html(store, selector)?;
+    let rows = web_evidence(web_db, selector, 25);
+    if !rows.is_empty() {
+        let mut sec = String::from("<section><h2>Web evidence</h2><div class=\"dim\">");
+        for r in rows.iter().take(25) {
+            let url = escape_html(r["url"].as_str().unwrap_or(""));
+            let title = escape_html(r["title"].as_str().unwrap_or(""));
+            sec.push_str(&format!("<div><a href=\"{url}\" target=\"_blank\" rel=\"noreferrer\">{}</a></div>", if title.is_empty() { url.clone() } else { title }));
+        }
+        sec.push_str("</div></section>");
+        if let Some(pos) = h.find("<section><h2>Node</h2>") {
+            h.insert_str(pos, &sec);
+        }
+    }
+    Ok(h)
+}
 
 /// Render a Markdown dossier for a selector.
 pub fn dossier(store: &Store, selector: &str) -> Result<String> {

@@ -45,6 +45,17 @@ pub fn file_meta(path: &Path) -> Result<(String, String, String, i64)> {
         "csv" => "csv",
         "tsv" => "tsv",
         "db" | "sqlite" | "sqlite3" => "sqlite",
+        "pdf" => "pdf",
+        "zip" => "zip",
+        "docx" => "docx",
+        "xlsx" => "xlsx",
+        "pptx" => "pptx",
+        "odt" | "ods" => "odt",
+        "tar" => "tar",
+        "gz" | "tgz" => "gzip",
+        "html" | "htm" | "xhtml" => "html",
+        "rtf" => "rtf",
+        e if crate::extract::is_image_ext(e) => "image",
         _ => "txt",
     };
     Ok((name, format.to_string(), hex::encode(hasher.finalize()), size))
@@ -54,6 +65,25 @@ pub fn file_meta(path: &Path) -> Result<(String, String, String, i64)> {
 pub struct Stats {
     pub lines: usize,
     pub written: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Extract emails from free text (lowercased, de-duplicated per line).
+pub fn find_emails(line: &str) -> Vec<String> {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+")
+            .expect("email regex")
+    });
+    let mut out: Vec<String> = Vec::new();
+    for m in re.find_iter(line) {
+        let v = m.as_str().trim_matches(|c: char| c == '.' || c == '-').to_lowercase();
+        if v.len() <= 320 && !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    out
 }
 
 pub fn norm_email(s: &str) -> Option<String> {
@@ -164,6 +194,11 @@ fn detect_col(name: &str) -> Option<&'static str> {
 }
 
 pub fn ingest_path(store: &mut Store, path: &Path, source: &str) -> Result<Stats> {
+    ingest_path_ocr(store, path, source, false)
+}
+
+/// Like `ingest_path`, but runs local OCR on images when `ocr` is true.
+pub fn ingest_path_ocr(store: &mut Store, path: &Path, source: &str, ocr: bool) -> Result<Stats> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -172,8 +207,61 @@ pub fn ingest_path(store: &mut Store, path: &Path, source: &str) -> Result<Stats
     match ext.as_str() {
         "csv" | "tsv" => ingest_csv(store, path, source, ext == "tsv"),
         "db" | "sqlite" | "sqlite3" => ingest_sqlite(store, path, source),
+        "pdf" | "zip" | "docx" | "xlsx" | "pptx" | "odt" | "ods" | "tar" | "gz" | "tgz"
+        | "html" | "htm" | "xhtml" | "rtf" | "json" | "jsonl" | "ndjson" | "xml"
+        | "md" | "log" | "sql" | "eml" => ingest_document(store, path, source, ocr),
+        e if crate::extract::is_image_ext(e) => ingest_document(store, path, source, ocr),
         _ => ingest_txt(store, path, source),
     }
+}
+
+fn ingest_document(store: &mut Store, path: &Path, source: &str, ocr: bool) -> Result<Stats> {
+    let ex = crate::extract::extract_file(path, ocr);
+    let mut stats = Stats {
+        warnings: ex.warnings.clone(),
+        ..Default::default()
+    };
+    let text = ex.text;
+    if text.trim().is_empty() {
+        return Ok(stats);
+    }
+    let mut recs: Vec<Record> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim_end();
+        if line.trim().is_empty() {
+            continue;
+        }
+        stats.lines += 1;
+        // keep records bounded while preserving the searchable text
+        let stored: String = line.chars().take(6000).collect();
+        let emails = find_emails(&stored);
+        let phones = crate::netmatch::phone_runs(&stored);
+        let mut r = Record {
+            source: Some(source.to_string()),
+            line_no: i as i64,
+            raw: stored.clone(),
+            email: emails.first().cloned(),
+            phone: phones.first().map(|x| x.2.clone()),
+            ..Default::default()
+        };
+        // extract hashes / usernames from obvious key=value or key: value pairs
+        for piece in stored.split_whitespace() {
+            if let Some((k, v)) = piece.split_once('=') {
+                let k2 = k.trim_matches(|c: char| !c.is_ascii_alphabetic());
+                if ["username", "user", "login", "nick", "hash", "password", "sha256", "md5", "sha1"]
+                    .contains(&k2.to_lowercase().as_str())
+                {
+                    set_field(&mut r, if k2.eq_ignore_ascii_case("nick") { "username" } else { k2 }, v.trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c == ';'));
+                }
+            }
+        }
+        recs.push(r);
+        if recs.len() >= BATCH {
+            flush(store, &mut recs, &mut stats.written)?;
+        }
+    }
+    stats.written += store.insert_many(recs.into_iter())?;
+    Ok(stats)
 }
 
 fn ingest_csv(store: &mut Store, path: &Path, source: &str, tsv: bool) -> Result<Stats> {
