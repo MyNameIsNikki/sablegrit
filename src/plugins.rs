@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::net::ToSocketAddrs;
 use std::time::Duration;
 
-const UA: &str = "Sablegrit/0.1 (local OSINT research; passive read-only; no-exec)";
+const UA: &str = "Sablegrit/0.6 (local OSINT research; passive read-only; no-exec)";
 
 pub trait Plugin {
     fn name(&self) -> &'static str;
@@ -35,8 +35,180 @@ pub fn registry() -> Vec<Box<dyn Plugin>> {
     ]
 }
 
+/// Declarative read-only plugin loaded from JSON files (never from code):
+/// `{ "name", "about", "target", "url": "https://host/path/{target}",
+///    "headers": {"Accept": "application/json"}, "key_env": "ENV_VAR",
+///    "key_header": "Authorization", "key_prefix": "Bearer ", "extract": "a.b" }`.
+/// Only HTTPS GET is allowed; target is percent-encoded into `{target}`.
+#[derive(Debug, Clone)]
+pub struct FilePlugin {
+    pub name: String,
+    pub about: String,
+    pub target: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub key_env: Option<String>,
+    pub key_header: String,
+    pub key_prefix: String,
+    pub extract: Option<String>,
+    pub source: String,
+}
+
+fn plugin_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(d) = std::env::var("SABLEGRIT_PLUGINS_DIR") {
+        if !d.trim().is_empty() {
+            dirs.push(std::path::PathBuf::from(d));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs.push(cwd.join("plugins"));
+    }
+    if let Ok(app) = std::env::var("APPDATA") {
+        dirs.push(std::path::PathBuf::from(app).join("sablegrit").join("plugins"));
+    } else if let Ok(home) = std::env::var("HOME") {
+        dirs.push(std::path::PathBuf::from(home).join(".config").join("sablegrit").join("plugins"));
+    }
+    dirs
+}
+
+fn valid_plugin_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 40
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn parse_file_plugin(v: &Value, source: &str) -> Result<FilePlugin> {
+    let name = v["name"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    if !valid_plugin_name(&name) {
+        return Err(anyhow!("invalid plugin name `{name}` (allowed: a-z 0-9 _ -, max 40)"));
+    }
+    let url = v["url"].as_str().unwrap_or("").trim().to_string();
+    if !url.starts_with("https://") {
+        return Err(anyhow!("plugin `{name}`: url must use https:// (GET only)"));
+    }
+    if !url.contains("{target}") {
+        return Err(anyhow!("plugin `{name}`: url must contain {{target}} placeholder"));
+    }
+    let target = v["target"].as_str().unwrap_or("any").trim().to_string();
+    let about = v["about"].as_str().unwrap_or("declarative read-only plugin").trim().to_string();
+    let mut headers = Vec::new();
+    if let Some(obj) = v["headers"].as_object() {
+        for (k, val) in obj.iter().take(12) {
+            let kl = k.to_ascii_lowercase();
+            if matches!(kl.as_str(), "host" | "content-length" | "connection" | "transfer-encoding" | "cookie") {
+                continue;
+            }
+            if let Some(s) = val.as_str() {
+                if !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                    continue;
+                }
+                headers.push((k.clone(), s.to_string()));
+            }
+        }
+    }
+    let key_env = v["key_env"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let key_header = v["key_header"].as_str().unwrap_or("Authorization").trim().to_string();
+    let key_prefix = v["key_prefix"].as_str().unwrap_or("Bearer ").to_string();
+    let extract = v["extract"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    Ok(FilePlugin {
+        name,
+        about,
+        target,
+        url,
+        headers,
+        key_env,
+        key_header,
+        key_prefix,
+        extract,
+        source: source.to_string(),
+    })
+}
+
+/// Discover and validate declarative JSON plugins from configured directories.
+pub fn file_plugins() -> Vec<FilePlugin> {
+    let mut out: Vec<FilePlugin> = Vec::new();
+    let mut seen: BTreeSet<String> = registry().iter().map(|p| p.name().to_string()).collect();
+    for dir in plugin_dirs() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut paths: Vec<std::path::PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in paths {
+            if path.extension().and_then(|x| x.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+            let Ok(p) = parse_file_plugin(&v, &path.display().to_string()) else { continue };
+            if seen.insert(p.name.clone()) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        let c = *b as char;
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
+            out.push(c);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn json_pointer_path<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut cur = v;
+    for part in path.split('.') {
+        if part.is_empty() {
+            continue;
+        }
+        cur = match cur {
+            Value::Object(m) => m.get(part)?,
+            Value::Array(a) => a.get(part.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(cur)
+}
+
+fn run_file_plugin(p: &FilePlugin, target: &str) -> Result<Value> {
+    if target.contains(['\r', '\n', '\0']) {
+        return Err(anyhow!("target contains control characters"));
+    }
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    for (k, v) in &p.headers {
+        headers.push((k.as_str(), v.as_str()));
+    }
+    let key_val;
+    if let Some(envk) = &p.key_env {
+        let secret = std::env::var(envk).map_err(|_| anyhow!("plugin `{}` needs env {}", p.name, envk))?;
+        key_val = format!("{}{}", p.key_prefix, secret);
+        headers.push((p.key_header.as_str(), key_val.as_str()));
+    }
+    let url = p.url.replace("{target}", &pct_encode(target));
+    let (status, body) = get_text(&url, &headers)?;
+    let truncated: String = body.chars().take(200_000).collect();
+    let parsed = serde_json::from_str::<Value>(&truncated).ok();
+    let mut result = json!({ "status": status, "source": "file" });
+    if let Some(v) = parsed {
+        if let Some(path) = &p.extract {
+            result["extract"] = json_pointer_path(&v, path).cloned().unwrap_or(Value::Null);
+            result["extract_path"] = json!(path);
+        }
+        result["json"] = v;
+    } else {
+        result["text"] = json!(truncated.chars().take(4000).collect::<String>());
+    }
+    Ok(result)
+}
+
 pub fn list() -> Value {
-    let items: Vec<Value> = registry()
+    let mut items: Vec<Value> = registry()
         .iter()
         .map(|p| {
             json!({
@@ -45,39 +217,71 @@ pub fn list() -> Value {
                 "target": p.target(),
                 "key": p.key(),
                 "ready": p.key().map(|k| std::env::var(k).is_ok()).unwrap_or(true),
+                "source": "builtin",
             })
         })
         .collect();
+    for p in file_plugins() {
+        items.push(json!({
+            "name": p.name,
+            "about": p.about,
+            "target": p.target,
+            "key": p.key_env,
+            "ready": p.key_env.as_ref().map(|k| std::env::var(k).is_ok()).unwrap_or(true),
+            "source": "file",
+            "file": p.source,
+            "url": p.url,
+        }));
+    }
     json!({ "plugins": items, "curl_only": true, "mutating": false })
 }
 
 pub fn run(name: &str, target: &str) -> Result<Value> {
-    let plugins = registry();
-    let Some(p) = plugins.iter().find(|p| p.name() == name) else {
-        let known: Vec<&str> = plugins.iter().map(|p| p.name()).collect();
-        return Err(anyhow!(
-            "unknown plugin `{name}` (have: {})",
-            known.join(", ")
-        ));
-    };
     let target = target.trim();
     if target.is_empty() {
         return Err(anyhow!("empty target"));
     }
-    match p.run(target) {
-        Ok(v) => Ok(json!({
-            "plugin": p.name(),
-            "target": target,
-            "ok": true,
-            "result": v,
-        })),
-        Err(e) => Ok(json!({
-            "plugin": p.name(),
-            "target": target,
-            "ok": false,
-            "error": format!("{e:#}"),
-        })),
+    let plugins = registry();
+    if let Some(p) = plugins.iter().find(|p| p.name() == name) {
+        return match p.run(target) {
+            Ok(v) => Ok(json!({
+                "plugin": p.name(),
+                "target": target,
+                "ok": true,
+                "result": v,
+            })),
+            Err(e) => Ok(json!({
+                "plugin": p.name(),
+                "target": target,
+                "ok": false,
+                "error": format!("{e:#}"),
+            })),
+        };
     }
+    if let Some(fp) = file_plugins().into_iter().find(|p| p.name == name) {
+        return match run_file_plugin(&fp, target) {
+            Ok(v) => Ok(json!({
+                "plugin": fp.name,
+                "target": target,
+                "ok": true,
+                "source": "file",
+                "result": v,
+            })),
+            Err(e) => Ok(json!({
+                "plugin": fp.name,
+                "target": target,
+                "ok": false,
+                "source": "file",
+                "error": format!("{e:#}"),
+            })),
+        };
+    }
+    let mut known: Vec<String> = plugins.iter().map(|p| p.name().to_string()).collect();
+    known.extend(file_plugins().into_iter().map(|p| p.name));
+    Err(anyhow!(
+        "unknown plugin `{name}` (have: {})",
+        known.join(", ")
+    ))
 }
 
 fn client() -> Result<reqwest::blocking::Client> {
@@ -496,4 +700,45 @@ fn normalize_domain(target: &str) -> Result<String> {
         return Err(anyhow!("expected a domain like example.com"));
     }
     Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declarative_plugin_validation_and_loading() {
+        assert!(parse_file_plugin(&json!({"name":"x","url":"http://insecure/{target}"}), "t").is_err());
+        assert!(parse_file_plugin(&json!({"name":"x","url":"https://a.test/fixed"}), "t").is_err());
+        assert!(parse_file_plugin(&json!({"name":"bad name!","url":"https://a.test/{target}"}), "t").is_err());
+        let p = parse_file_plugin(
+            &json!({
+                "name": "ipinfo",
+                "about": "ip lookup",
+                "target": "ip",
+                "url": "https://ipinfo.io/{target}/json",
+                "headers": {"Accept": "application/json", "Host": "evil"},
+                "extract": "org"
+            }),
+            "mem",
+        )
+        .unwrap();
+        assert_eq!(p.name, "ipinfo");
+        assert_eq!(p.headers.len(), 1, "Host header must be dropped");
+        let dir = std::env::temp_dir().join(format!("sablegrit-plugins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("demo.json"),
+            r#"{"name":"demo_file_plugin","about":"demo","target":"any","url":"https://example.org/{target}","extract":"a.b"}"#,
+        )
+        .unwrap();
+        std::env::set_var("SABLEGRIT_PLUGINS_DIR", &dir);
+        let found = file_plugins();
+        assert!(found.iter().any(|x| x.name == "demo_file_plugin" && x.extract.as_deref() == Some("a.b")));
+        let l = list();
+        assert!(l["plugins"].as_array().unwrap().iter().any(|x| x["name"] == "demo_file_plugin" && x["source"] == "file"));
+        std::env::remove_var("SABLEGRIT_PLUGINS_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

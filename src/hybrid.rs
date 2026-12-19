@@ -255,7 +255,9 @@ pub fn hybrid_search_model(
     for key in &order {
         let c = &map[key];
         let doc_text = record_text(&c.rec);
-        let semantic = cosine_trigrams(&qnorm, &doc_text).max(cosine_trigrams(&qnorm, &norm_text(&c.rec.raw)));
+        let sem_tri = cosine_trigrams(&qnorm, &doc_text).max(cosine_trigrams(&qnorm, &norm_text(&c.rec.raw)));
+        let sem_boot = bootstrap_cosine(query, &doc_text).max(bootstrap_cosine(query, &c.rec.raw));
+        let semantic = (0.65 * sem_tri + 0.35 * sem_boot).clamp(0.0, 1.0);
         let lex_norm = (c.lexical / max_lex).clamp(0.0, 1.0);
         let concept_bonus = if c.concepts.is_empty() { 0.0 } else { (0.06 * c.concepts.len() as f64).min(0.18) };
         let score = (0.62 * lex_norm + 0.30 * semantic + concept_bonus).clamp(0.0, 1.0);
@@ -264,6 +266,8 @@ pub fn hybrid_search_model(
             "score": (score * 10000.0).round() / 10000.0,
             "lexical": (lex_norm * 10000.0).round() / 10000.0,
             "semantic": (semantic * 10000.0).round() / 10000.0,
+            "semantic_trigram": (sem_tri * 10000.0).round() / 10000.0,
+            "semantic_bootstrap": (sem_boot * 10000.0).round() / 10000.0,
             "coverage": c.coverage,
             "matched_fields": c.fields,
             "concepts": c.concepts,
@@ -314,7 +318,7 @@ pub fn hybrid_search_model(
     let hits: Vec<Value> = rows.into_iter().take(limit).map(|row| row.value).collect();
     let mut notes = vec![
         "local only: lexical strong-search + trigram cosine + RU/EN concept expansion".to_string(),
-        "semantic score is character-trigram similarity (translit-aware), not a neural embedding".to_string(),
+        "semantic score blends character-trigram cosine (0.65) with an offline hashed bootstrap embedding cosine (0.35), no neural model required".to_string(),
     ];
     if neural_on {
         notes.push("neural rerank blended 50/50 with the base score for the top candidates".to_string());
@@ -323,7 +327,8 @@ pub fn hybrid_search_model(
     }
     Ok(json!({
         "query": query,
-        "mode": if neural_on { "hybrid-bm25-trigram-concepts+neural-rerank" } else { "hybrid-bm25-trigram-concepts" },
+        "mode": if neural_on { "hybrid-bm25-trigram-bootstrap-concepts+neural-rerank" } else { "hybrid-bm25-trigram-bootstrap-concepts" },
+        "semantic_backend": "bootstrap-hash-256",
         "concepts": concepts,
         "expanded": expanded,
         "queries_run": queries_run,
@@ -341,6 +346,60 @@ pub fn hybrid_search_model(
     }))
 }
 
+/// Deterministic offline bootstrap embedding: hashed word unigrams + character
+/// trigrams into a 256-dim L2-normalized vector. No model files or network.
+pub fn bootstrap_embed(text: &str) -> Vec<f32> {
+    const DIM: usize = 256;
+    fn hash(s: &str) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in s.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    }
+    let norm = norm_text(text);
+    let mut v = vec![0f32; DIM];
+    for w in norm.split(|c: char| !c.is_alphanumeric()) {
+        if w.is_empty() {
+            continue;
+        }
+        let h = hash(w);
+        v[(h as usize) % DIM] += 1.0;
+        let chars: Vec<char> = w.chars().collect();
+        if chars.len() >= 3 {
+            for win in chars.windows(3) {
+                let t: String = win.iter().collect();
+                let ht = hash(&t);
+                v[((ht >> 11) as usize) % DIM] += 0.5;
+            }
+        }
+    }
+    let chars: Vec<char> = norm.chars().collect();
+    if chars.len() >= 3 {
+        for win in chars.windows(3) {
+            let t: String = win.iter().collect();
+            let ht = hash(&t);
+            v[((ht >> 17) as usize) % DIM] += 0.25;
+        }
+    }
+    let n: f32 = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if n > 0.0 {
+        for x in &mut v {
+            *x /= n;
+        }
+    }
+    v
+}
+
+/// Cosine similarity of two bootstrap embeddings, clamped to 0..=1.
+pub fn bootstrap_cosine(a: &str, b: &str) -> f64 {
+    let va = bootstrap_embed(a);
+    let vb = bootstrap_embed(b);
+    let dot: f32 = va.iter().zip(&vb).map(|(x, y)| x * y).sum();
+    (dot as f64).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +411,17 @@ mod tests {
         assert!((a - 1.0).abs() < 1e-6);
         let b = cosine_trigrams("иван петров", "ivan petrov");
         assert!(b > 0.5, "translit cosine {b}");
+    }
+
+    #[test]
+    fn bootstrap_embedding_is_deterministic_and_similar() {
+        let a = bootstrap_embed("Иван Петров");
+        let b = bootstrap_embed("Иван Петров");
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 256);
+        let same = bootstrap_cosine("иван петров", "ivan petrov");
+        let diff = bootstrap_cosine("иван петров", "completely unrelated text zzz");
+        assert!(same > diff, "same={same} diff={diff}");
     }
 
     #[test]

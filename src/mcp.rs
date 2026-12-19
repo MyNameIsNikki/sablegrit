@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use crate::store::Store;
 use crate::{
-    crawl, extract, graphx, jobs, meta, misp, namefind, netpivot, netplan, netsearch, notify, photos, plugins, report, resolve, telegram, verify,
+    crawl, cross, extract, graphx, jobs, meta, misp, namefind, netpivot, netplan, netsearch, notify, photos, plugins, report, resolve, telegram, verify,
     watch, webindex, webwatch, wmn, hybrid, batch,
 };
 
@@ -419,6 +419,15 @@ pub fn tool_defs() -> Value {
                 "max_seconds": { "type": "integer", "minimum": 5, "maximum": 180 },
                 "hops": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 },
                 "save": { "type": "boolean", "default": true }
+            }),
+            json!(["selector"])
+        ),
+        tool(
+            "sablegrit_cross",
+            "Cross-resolve a selector between the local dump index and saved web.db: exact identifier links present on both sides (T1), local-only and web-only identifiers, attribute mismatches (conflicts) and a merged timeline of dated web publications and local sources. Read-only, no network.",
+            json!({
+                "selector": { "type": "string", "description": "Selector, e.g. username:neo, email:a@b.c, phone:+7..." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 }
             }),
             json!(["selector"])
         ),
@@ -916,6 +925,15 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
                 "graph": graph,
                 "notice": "Recon combines passive public-GET web search (saved to web.db), saved web-db evidence, and local identity resolution. Verify T2/T3 leads manually.",
             })))
+        }
+        "sablegrit_cross" => {
+            let wdb = webindex::default_path(store.path());
+            let sel = arg_str(args, "selector").unwrap_or_default();
+            if sel.trim().is_empty() {
+                return Err(anyhow::anyhow!("selector is required"));
+            }
+            let limit = arg_usize(args, "limit").unwrap_or(100);
+            Ok(json_text(&cross::cross(store, &wdb, &sel, limit)?))
         }
         "sablegrit_webdb" => {
             let wdb = webindex::default_path(store.path());

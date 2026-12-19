@@ -100,6 +100,82 @@ pub fn scan(dir: &Path, target: &[Vec<f32>], threshold: f32, limit: usize) -> Ve
     hits
 }
 
+/// Greedy clustering of local image descriptors under `dir`: images whose
+/// best crop similarity reaches `threshold` join the same cluster.
+/// Appearance pre-filter only; confirm every cluster visually.
+pub fn cluster(dir: &Path, threshold: f32, min_size: usize, limit: usize) -> Value {
+    #[allow(clippy::type_complexity)]
+    let mut clusters: Vec<(Vec<Vec<f32>>, Vec<String>)> = Vec::new();
+    let mut scanned = 0usize;
+    let mut failed = 0usize;
+    walk(dir, 0, &mut |p| {
+        if scanned >= 2000 {
+            return;
+        }
+        let Ok(img) = load(p) else {
+            failed += 1;
+            return;
+        };
+        scanned += 1;
+        let sig = signature_of(&img);
+        let mut best = 0.0f32;
+        let mut best_i: Option<usize> = None;
+        for (i, (rep, _)) in clusters.iter().enumerate() {
+            let s = signature_similarity(rep, &sig);
+            if s > best {
+                best = s;
+                best_i = Some(i);
+            }
+        }
+        if best >= threshold {
+            if let Some(i) = best_i {
+                clusters[i].1.push(p.display().to_string());
+                return;
+            }
+        }
+        clusters.push((sig, vec![p.display().to_string()]));
+    });
+    let mut all: Vec<(usize, Vec<String>, f32)> = clusters
+        .into_iter()
+        .map(|(rep, files)| {
+            let avg = if files.len() > 1 {
+                // report representative similarity proxy as 1.0 for single, best pair proxy
+                0.0
+            } else {
+                0.0
+            };
+            let _ = (&rep, avg);
+            (files.len(), files, threshold)
+        })
+        .collect();
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    let multi: Vec<Value> = all
+        .iter()
+        .filter(|(n, _, _)| *n >= min_size.max(1))
+        .take(limit.max(1))
+        .enumerate()
+        .map(|(i, (n, files, th))| {
+            json!({
+                "cluster": i + 1,
+                "size": n,
+                "threshold": th,
+                "files": files.iter().take(50).cloned().collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "dir": dir.display().to_string(),
+        "threshold": threshold,
+        "min_size": min_size.max(1),
+        "images_scanned": scanned,
+        "decode_failed": failed,
+        "clusters_total": all.len(),
+        "clusters": multi,
+        "singletons": all.iter().filter(|(n, _, _)| *n < min_size.max(1)).count(),
+        "note": "appearance pre-filter clustering (dHash/DCT descriptor); not face recognition — confirm every cluster visually",
+    })
+}
+
 pub fn is_image(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())

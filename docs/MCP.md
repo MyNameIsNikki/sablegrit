@@ -1,7 +1,7 @@
 # MCP: using Sablegrit from an agent
 
 Sablegrit is an MCP server over stdio (and `POST /mcp` on the dashboard).
-Transport: `2025-06-18`. Tools: 28. Resources: 4 + 5 templates. Prompts: 3.
+Transport: `2025-06-18`. Tools: 29. Resources: 4 + 5 templates. Prompts: 3.
 
 ## Claude Desktop / Claude Code
 
@@ -45,7 +45,7 @@ shape as Claude Desktop.
 
 | Surface | Names |
 |---|---|
-| Tools | `sablegrit_stats`, `sablegrit_search`, `sablegrit_lookup`, `sablegrit_resolve`, `sablegrit_verify`, `sablegrit_dossier`, `sablegrit_name`, `sablegrit_web`, `sablegrit_wmn`, `sablegrit_telegram`, `sablegrit_meta`, `sablegrit_crawl`, `sablegrit_wayback`, `sablegrit_plugin`, `sablegrit_watch_list`, `sablegrit_alerts`, `sablegrit_hybrid`, `sablegrit_investigate`, `sablegrit_graph`, `sablegrit_extract`, `sablegrit_photos`, `sablegrit_batch`, `sablegrit_webwatch`, `sablegrit_webdb`, `sablegrit_tgcrawl`, `sablegrit_jobs`, `sablegrit_notify`, `sablegrit_recon` |
+| Tools | `sablegrit_stats`, `sablegrit_search`, `sablegrit_lookup`, `sablegrit_resolve`, `sablegrit_verify`, `sablegrit_dossier`, `sablegrit_name`, `sablegrit_web`, `sablegrit_wmn`, `sablegrit_telegram`, `sablegrit_meta`, `sablegrit_crawl`, `sablegrit_wayback`, `sablegrit_plugin`, `sablegrit_watch_list`, `sablegrit_alerts`, `sablegrit_hybrid`, `sablegrit_investigate`, `sablegrit_graph`, `sablegrit_extract`, `sablegrit_photos`, `sablegrit_batch`, `sablegrit_webwatch`, `sablegrit_webdb`, `sablegrit_tgcrawl`, `sablegrit_jobs`, `sablegrit_notify`, `sablegrit_recon`, `sablegrit_cross` |
 | Resources | `sablegrit://stats`, `/sources`, `/watchlist`, `/alerts` |
 | Templates | `sablegrit://dossier/{selector}`, `/graph/`, `/verify/`, `/stix/`, `/misp/` |
 | Prompts | `contradiction_review`, `dossier_sanity`, `identity_hypothesis` |
@@ -154,6 +154,19 @@ alerts that exhausted 5 attempts).
 call: runs `sablegrit_web`-equivalent search and saves it to `web.db`, pulls
 saved web-db evidence for the selector, and builds a local identity-resolution
 graph with analytics. T0/T1 results are confirmed; verify T2/T3 manually.
+
+`sablegrit_cross` (`selector`, optional `limit` 1-500 default 100) cross-resolves
+one selector between the local index and `web.db`: `confirmed` T1 exact
+identifier links with local record counts and web URLs, `local_only`,
+`web_only`, `conflicts` (identifier sets that differ between the two sides) and
+`timeline` (dated web publications plus local sources). Read-only, no network.
+
+Dossier v3 (Markdown/HTML/PDF via `sablegrit_dossier`, CLI `dossier`, API
+`/api/dossier`) now includes the web-evidence section, cross-resolution
+(T1 links, conflicts, timeline) and graph analytics. `hybrid` adds an offline
+deterministic `semantic_bootstrap` embedding (256-dim hashed words + character
+trigrams) blended with the trigram cosine; the optional ONNX reranker still
+applies on top when a model is present.
 
 ## Safety
 

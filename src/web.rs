@@ -23,7 +23,7 @@ use crate::crawl::{self, CrawlConfig};
 use crate::{graphx, hybrid, jobs, netpivot, notify};
 use crate::models::Kind;
 use crate::store::Store;
-use crate::{audit, connectors, consent, engines, evidence, face, ingest, mcp, meta, misp, namefind, netplan, netsearch, pdf, plugins, report, resolve, telegram, verify, watch, webindex, webwatch, wmn};
+use crate::{audit, connectors, consent, cross, engines, evidence, face, ingest, mcp, meta, misp, namefind, netplan, netsearch, pdf, plugins, report, resolve, telegram, verify, watch, webindex, webwatch, wmn};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -211,6 +211,7 @@ pub fn run(store: Store, db_path: PathBuf, host: String, port: u16) -> Result<()
         .route("/api/webwatch", get(webwatch_get))
         .route("/api/tgcrawl", get(tgcrawl_get))
         .route("/api/jobs", get(jobs_get))
+        .route("/api/cross", get(cross_get))
         .route("/api/hybrid", get(hybrid_get))
         .route("/api/investigate", get(investigate_get))
         .route("/api/graph", get(graph_get))
@@ -827,6 +828,32 @@ async fn webwatch_get(State(state): State<AppState>, Query(q): Query<WebwatchQ>)
         "delivery" => notify::status(&wdb, limit)?,
         _ => webwatch::list(&wdb)?,
     };
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct CrossQ {
+    #[serde(default, alias = "selector")]
+    sel: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn cross_get(State(state): State<AppState>, Query(q): Query<CrossQ>) -> ApiResult {
+    let sel = q.sel.unwrap_or_default();
+    if sel.trim().is_empty() {
+        return Err(ApiError::bad("sel is required"));
+    }
+    let wdb = webindex::default_path(&state.db_path);
+    let limit = q.limit.unwrap_or(100);
+    let arc = state.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let store = arc.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        cross::cross(&store, &wdb, &sel, limit)
+    })
+    .await
+    .map_err(|e| ApiError::bad(format!("task: {e}")))?
+    .map_err(ApiError::from)?;
     Ok(Json(v))
 }
 

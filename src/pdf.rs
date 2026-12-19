@@ -680,17 +680,110 @@ fn render(b: Builder, label: &str) -> Vec<u8> {
 
 /// Render a dossier to PDF bytes. `theme` is `dark` or `light`.
 pub fn bytes(store: &Store, selector: &str, theme: &str) -> Result<Vec<u8>> {
+    bytes_with(store, selector, theme, None)
+}
+
+/// PDF dossier with optional web.db evidence + cross-resolution sections.
+pub fn bytes_with(store: &Store, selector: &str, theme_name: &str, web_db: Option<&Path>) -> Result<Vec<u8>> {
+    let theme = Theme::get(theme_name);
     let res = resolve::resolve(store, selector, 2)?;
     let v = verify::verify(store, selector)?;
     let basis = crate::consent::label(store.subject_get(selector)?.as_ref());
-    let mut b = Builder::new(Theme::get(theme))?;
+    let mut b = Builder::new(theme)?;
     fill(&mut b, &res, &v, selector, &basis);
+    if let Some(wdb) = web_db {
+        if wdb.exists() {
+            if let Ok(c) = crate::cross::cross(store, wdb, selector, 100) {
+                b.section("Кросс-резолв web");
+                let s = &c["stats"];
+                b.para(
+                    &format!(
+                        "подтверждено T1: {} · только локально: {} · только веб: {} · конфликтов: {}",
+                        s["confirmed"], s["local_only"], s["web_only"], s["conflicts"]
+                    ),
+                    BODY,
+                    theme.fg,
+                    0.0,
+                );
+                for item in c["confirmed"].as_array().into_iter().flatten().take(30) {
+                    b.para(
+                        &format!(
+                            "T1 {:<8} {} · лок {} · веб {}",
+                            item["kind"].as_str().unwrap_or(""),
+                            item["value"].as_str().unwrap_or(""),
+                            item["local_records"],
+                            item["web_documents"]
+                        ),
+                        8.2,
+                        theme.fg,
+                        0.0,
+                    );
+                }
+                for item in c["conflicts"].as_array().into_iter().flatten().take(15) {
+                    b.para(
+                        &format!(
+                            "конфликт {}: локально {} vs веб {}",
+                            item["kind"].as_str().unwrap_or(""),
+                            item["local_values"],
+                            item["web_values"]
+                        ),
+                        8.0,
+                        theme.amber,
+                        0.0,
+                    );
+                }
+                let timeline = c["timeline"].as_array().cloned().unwrap_or_default();
+                if !timeline.is_empty() {
+                    b.section("Таймлайн web");
+                    for t in timeline.iter().take(25) {
+                        b.para(
+                            &format!(
+                                "{}  {}  {} {}",
+                                t["date"].as_str().unwrap_or(""),
+                                t["kind"].as_str().unwrap_or(""),
+                                t["title"].as_str().unwrap_or(""),
+                                t["url"].as_str().unwrap_or("")
+                            ),
+                            7.8,
+                            theme.fg,
+                            0.0,
+                        );
+                    }
+                }
+            }
+            let rows = crate::report::web_evidence(Some(wdb), selector, 20);
+            b.section("Веб-доказательства");
+            if rows.is_empty() {
+                b.line("сохранённых упоминаний нет", BODY, theme.dim, 0.0);
+            } else {
+                for r in rows.iter().take(20) {
+                    b.para(
+                        &format!(
+                            "{} {} — {}",
+                            r["kind"].as_str().unwrap_or("mention"),
+                            r["value"].as_str().unwrap_or(""),
+                            r["url"].as_str().unwrap_or("")
+                        ),
+                        7.8,
+                        theme.fg,
+                        0.0,
+                    );
+                }
+            }
+        }
+    }
     Ok(render(b, "DOSSIER"))
 }
 
 /// Render and write; returns the file size in bytes.
+#[allow(dead_code)]
 pub fn write(store: &Store, selector: &str, out: &Path, theme: &str) -> Result<usize> {
-    let data = bytes(store, selector, theme)?;
+    write_with(store, selector, out, theme, None)
+}
+
+/// Render and write a dossier with optional web.db sections.
+pub fn write_with(store: &Store, selector: &str, out: &Path, theme: &str, web_db: Option<&Path>) -> Result<usize> {
+    let data = bytes_with(store, selector, theme, web_db)?;
     if let Some(parent) = out.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;

@@ -12,6 +12,7 @@ mod ingest;
 mod jobs;
 mod mcp;
 mod connectors;
+mod cross;
 mod meta;
 mod misp;
 mod models;
@@ -157,6 +158,16 @@ enum Cmd {
         /// Refuse to render unless a legal basis is recorded for the subject.
         #[arg(long)]
         strict: bool,
+    },
+
+    /// Cross-resolve a selector between the local index and saved web.db:
+    /// confirmed T1 links, web-only/local-only identifiers, conflicts, timeline.
+    Cross {
+        selector: String,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
     },
 
     /// Resolve identifier clusters, graph and timeline (JSON).
@@ -431,6 +442,22 @@ enum Cmd {
         /// Optional ONNX face-embedding model (needs `--features onnx`).
         #[arg(long)]
         model: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Cluster local images by appearance descriptor similarity (local only,
+    /// no network, no model required).
+    FaceCluster {
+        dir: PathBuf,
+        /// Minimum cosine similarity (0..1) to join a cluster.
+        #[arg(long, default_value_t = 0.9)]
+        threshold: f32,
+        /// Only show clusters with at least this many images.
+        #[arg(long, default_value_t = 2)]
+        min_size: usize,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
         #[arg(long)]
         json: bool,
     },
@@ -1310,9 +1337,10 @@ fn real_main() -> Result<()> {
                     selector
                 );
             }
+            let wdb = webindex::default_path(&cli.db);
             if pdf {
                 let path = out.unwrap_or_else(|| PathBuf::from("dossier.pdf"));
-                let size = pdf::write(&store, &selector, &path, &theme)?;
+                let size = pdf::write_with(&store, &selector, &path, &theme, Some(&wdb))?;
                 println!(
                     "[+] PDF-досье: {} ({:.1} KB, тема {theme})",
                     path.display(),
@@ -1320,7 +1348,6 @@ fn real_main() -> Result<()> {
                 );
                 return Ok(());
             }
-            let wdb = webindex::default_path(&cli.db);
             let body = if html {
                 report::html_with(&store, &selector, Some(&wdb))?
             } else {
@@ -1332,6 +1359,37 @@ fn real_main() -> Result<()> {
                     println!("[+] досье записано: {}", p.display());
                 }
                 None => println!("{body}"),
+            }
+        }
+
+        Cmd::Cross { selector, limit, json } => {
+            let wdb = webindex::default_path(&cli.db);
+            let v = cross::cross(&store, &wdb, &selector, limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                let s = &v["stats"];
+                println!(
+                    "[=] cross {selector}: подтверждено {}, только локально {}, только веб {}, конфликтов {}, событий {}",
+                    s["confirmed"], s["local_only"], s["web_only"], s["conflicts"], s["timeline"]
+                );
+                for c in v["confirmed"].as_array().into_iter().flatten() {
+                    println!(
+                        "  [T1] {}:{} · локальных записей {} · веб-документов {}",
+                        c["kind"].as_str().unwrap_or(""),
+                        c["value"].as_str().unwrap_or(""),
+                        c["local_records"],
+                        c["web_documents"]
+                    );
+                }
+                for c in v["conflicts"].as_array().into_iter().flatten() {
+                    println!(
+                        "  [!] конфликт {}: локально {} vs веб {}",
+                        c["kind"].as_str().unwrap_or(""),
+                        c["local_values"],
+                        c["web_values"]
+                    );
+                }
             }
         }
 
@@ -1438,6 +1496,27 @@ fn real_main() -> Result<()> {
                 println!("[=] удалено записей: {n}");
             }
         },
+
+        Cmd::FaceCluster { dir, threshold, min_size, limit, json } => {
+            let v = face::cluster(&dir, threshold, min_size, limit);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!(
+                    "[=] face-cluster {}: просканировано {}, кластеров {} (показано {})",
+                    v["dir"].as_str().unwrap_or(""),
+                    v["images_scanned"],
+                    v["clusters_total"],
+                    v["clusters"].as_array().map(|a| a.len()).unwrap_or(0)
+                );
+                for c in v["clusters"].as_array().into_iter().flatten() {
+                    println!("  cluster #{} · {} файлов", c["cluster"], c["size"]);
+                    for f in c["files"].as_array().into_iter().flatten().take(5) {
+                        println!("      {}", f.as_str().unwrap_or(""));
+                    }
+                }
+            }
+        }
 
         Cmd::Face {
             image,

@@ -92,6 +92,29 @@ Network features are explicit, passive and public-GET only.
 - **Composite recon** - MCP `sablegrit_recon` chains open-web search (saved to
   `web.db`) + web-db evidence + local identity-resolution graph analytics in
   one call.
+- **Cross-resolution & dossier v3 (`cross`)** - `cross <selector>` matches the
+  local index against saved `web.db` evidence: exact identifier links present
+  on both sides (T1), local-only / web-only values, attribute mismatches
+  (conflicts) and a merged timeline. Markdown/HTML dossiers and PDF dossiers
+  (`dossier --pdf`) now include web evidence, cross-resolution, timeline and
+  conflict sections. API `/api/cross`, MCP `sablegrit_cross`.
+- **Graph explorer & live dashboard** - the dashboard GRAPH tab has a Graph
+  explorer card (`/api/graph` → canvas: nodes, edges, hubs, PageRank,
+  betweenness, modularity). The WEB tab adds a DELIVER button for alert
+  delivery and a Jobs card to enqueue/list/run/cancel `jobs` right from the
+  browser; all localized EN/RU.
+- **Face clustering (`face-cluster`)** - greedy clustering of local image
+  descriptors (similarity threshold, min cluster size) without a model or
+  network; complements `face --model` ONNX embeddings.
+- **Semantic bootstrap in `hybrid`** - deterministic offline 256-dim hashed
+  word/char-trigram embedding blended 35/65 with trigram cosine
+  (`semantic_bootstrap`, `semantic_backend` in JSON) — no model files needed;
+  the optional ONNX reranker still blends on top when present.
+- **Declarative plugins** - drop `*.json` files into `./plugins/`,
+  `SABLEGRIT_PLUGINS_DIR`, or `%APPDATA%/sablegrit/plugins` (`name`, `about`,
+  `target`, HTTPS `url` with `{target}`, safe `headers`, `key_env` +
+  `key_header`/`key_prefix`, `extract` dot-path). HTTPS GET only, target is
+  percent-encoded; `plugin list` shows `source: file`.
 - **Graph analytics (`graph`)** - weighted PageRank, betweenness, components,
   label-propagation communities, modularity and hubs over the identity graph;
   export GraphML, GEXF, DOT or JSON. Included in dossier v2.
@@ -106,7 +129,7 @@ Network features are explicit, passive and public-GET only.
 - **Accountability built in** - legal-basis registry with `--strict` gate,
   evidence chain with hashes (`evidence init/add/verify`), self-exposure
   audit, STIX 2.1 and MISP 2.4 export.
-- **MCP server** - 28 read-only tools, 4 resources + 5 templates, 3 review prompts;
+- **MCP server** - 29 read-only tools, 4 resources + 5 templates, 3 review prompts;
   stdio or `POST /mcp`, plus a phosphor-green local dashboard on
   `127.0.0.1:6767` and a TUI with watchlist alerts.
 
@@ -129,7 +152,7 @@ lands in `target/release/sablegrit`. Docker, including the prebuilt GHCR image:
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.5.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.6.0 mcp
 ```
 
 Connect the MCP server in one command (Claude Code):
@@ -142,7 +165,7 @@ It is also in the [official MCP registry](https://registry.modelcontextprotocol.
 as `io.github.MyNameIsNikki/sablegrit` — no local binary needed, Docker only:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.5.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.6.0 mcp
 ```
 
 Claude Desktop, VS Code and Cursor configs: [docs/MCP.md](docs/MCP.md).
@@ -176,6 +199,8 @@ sablegrit --db leaks.db crawl https://example.com --depth 1 --max-pages 10 --sav
 sablegrit --db leaks.db jobs add web query="torvalds" engines=github mode=fast
 sablegrit --db leaks.db jobs add hybrid query="утечка email"
 sablegrit --db leaks.db jobs run --json
+sablegrit --db leaks.db cross username:neo --json
+sablegrit --db leaks.db face-cluster ./pictures --threshold 0.9 --json
 sablegrit --db leaks.db hybrid "password leak" --model models/minilm.onnx --json
 sablegrit --db leaks.db serve --port 6767
 ```

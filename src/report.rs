@@ -72,11 +72,64 @@ fn graph_md(store: &Store, selector: &str) -> String {
     md
 }
 
-/// Dossier v2: local records + open-web evidence + graph analytics.
+fn cross_md(c: &Value) -> String {
+    let mut md = String::new();
+    let s = &c["stats"];
+    md.push_str("\n## Кросс-резолв web ↔ локально\n\n");
+    md.push_str(&format!(
+        "- Подтверждено T1: **{}**, только локально: {}, только в вебе: {}, конфликтов: {}\n",
+        s["confirmed"], s["local_only"], s["web_only"], s["conflicts"]
+    ));
+    for item in c["confirmed"].as_array().into_iter().flatten() {
+        md.push_str(&format!(
+            "- **T1** `{}:{}` — локальных записей {}, веб-документов {}",
+            item["kind"].as_str().unwrap_or(""),
+            item["value"].as_str().unwrap_or(""),
+            item["local_records"],
+            item["web_documents"]
+        ));
+        if let Some(url) = item["web_urls"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()) {
+            md.push_str(&format!(" · <{url}>"));
+        }
+        md.push('\n');
+    }
+    for item in c["conflicts"].as_array().into_iter().flatten() {
+        md.push_str(&format!(
+            "- **Конфликт** `{}`: локально `{}` vs веб `{}`\n",
+            item["kind"].as_str().unwrap_or(""),
+            item["local_values"],
+            item["web_values"]
+        ));
+    }
+    let timeline = c["timeline"].as_array().cloned().unwrap_or_default();
+    if !timeline.is_empty() {
+        md.push_str("\n### Таймлайн\n\n");
+        for t in timeline.iter().take(30) {
+            md.push_str(&format!(
+                "- `{}` · {} · {} {}\n",
+                t["date"].as_str().unwrap_or(""),
+                t["kind"].as_str().unwrap_or(""),
+                t["title"].as_str().unwrap_or(""),
+                t["url"].as_str().map(|u| format!("<{u}>")).unwrap_or_default()
+            ));
+        }
+    }
+    md.push('\n');
+    md
+}
+
+/// Dossier v3: local records + open-web evidence + cross-resolution + graph analytics.
 pub fn dossier_with(store: &Store, selector: &str, web_db: Option<&Path>) -> Result<String> {
     let mut md = dossier(store, selector)?;
     let rows = web_evidence(web_db, selector, 25);
     md.push_str(&web_md(&rows));
+    if let Some(p) = web_db {
+        if p.exists() {
+            if let Ok(c) = crate::cross::cross(store, p, selector, 100) {
+                md.push_str(&cross_md(&c));
+            }
+        }
+    }
     md.push_str(&graph_md(store, selector));
     Ok(md)
 }
@@ -93,6 +146,31 @@ pub fn html_with(store: &Store, selector: &str, web_db: Option<&Path>) -> Result
             sec.push_str(&format!("<div><a href=\"{url}\" target=\"_blank\" rel=\"noreferrer\">{}</a></div>", if title.is_empty() { url.clone() } else { title }));
         }
         sec.push_str("</div></section>");
+        if let Some(p) = web_db {
+            if p.exists() {
+                if let Ok(c) = crate::cross::cross(store, p, selector, 100) {
+                    sec.push_str("<section><h2>Cross-resolution</h2><div class=\"dim\">");
+                    for item in c["confirmed"].as_array().into_iter().flatten() {
+                        sec.push_str(&format!(
+                            "<div><b>T1</b> {}:{} · local {} · web {}</div>",
+                            escape_html(item["kind"].as_str().unwrap_or("")),
+                            escape_html(item["value"].as_str().unwrap_or("")),
+                            item["local_records"],
+                            item["web_documents"]
+                        ));
+                    }
+                    for item in c["conflicts"].as_array().into_iter().flatten() {
+                        sec.push_str(&format!(
+                            "<div><b>Conflict</b> {}: {} vs {}</div>",
+                            escape_html(item["kind"].as_str().unwrap_or("")),
+                            escape_html(&item["local_values"].to_string()),
+                            escape_html(&item["web_values"].to_string())
+                        ));
+                    }
+                    sec.push_str("</div></section>");
+                }
+            }
+        }
         if let Some(pos) = h.find("<section><h2>Node</h2>") {
             h.insert_str(pos, &sec);
         }

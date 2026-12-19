@@ -539,6 +539,35 @@ pub fn search_pages(path: &Path, query: &str, limit: usize) -> Result<Vec<Value>
 }
 
 /// Documents and entities linked to a saved selector.
+/// All entity values (from every document that mentions `selector`) — used by
+/// cross-resolution to see sibling identifiers on the same web pages.
+pub fn entities_for_selector(path: &Path, selector: &str, limit: usize) -> Result<Vec<(String, String)>> {
+    let conn = open_existing(path)?;
+    let (kind, value) = split_selector(selector);
+    let lim = limit.clamp(1, 500) as i64;
+    let loose = if kind == "email" {
+        format!("%{}@%", value.split('@').next().unwrap_or(""))
+    } else {
+        format!("%{value}%")
+    };
+    let mut st = conn.prepare(
+        "SELECT DISTINCT e2.kind, e2.value
+         FROM web_documents d
+         JOIN web_entities e2 ON e2.document_id = d.id
+         WHERE d.canonical_url = ?1
+            OR d.id IN (SELECT document_id FROM web_entities WHERE value = ?1 OR value LIKE ?2)
+         LIMIT ?3",
+    )?;
+    let rows = st.query_map(params![value, loose, lim], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
 pub fn find_entity(path: &Path, selector: &str, limit: usize) -> Result<Vec<Value>> {
     let conn = open_existing(path)?;
     let (kind, value) = split_selector(selector);

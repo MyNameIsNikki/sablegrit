@@ -6,7 +6,13 @@
 
 Локальный OSINT-движок: индексируешь собственные слитые дампы и документы
 (PDF/ZIP/DOCX/OCR), ищешь по ним за миллисекунды, тянешь метаданные из медиа,
-сводишь найденное в досье. В 0.5.0 добавлены доставка алертов (webhook/Telegram/exec), локальный демон `watchd`, очередь задач `jobs` в `web.db`, архиватор публичных Telegram-каналов `tgcrawl`, сохранение обхода сайтов в `web.db`, MCP `webdb` и композитный `recon`; ранее — федеративный веб-поиск с
+сводишь найденное в досье. В 0.6.0 добавлены кросс-резолв web ↔ локальный индекс и досье v3, обозреватель
+графа и панель задач в dashboard, кластеризация лиц `face-cluster`, офлайн
+semantic bootstrap в `hybrid` и декларативные JSON-плагины. До этого в 0.5.0
+добавлены доставка алертов (webhook/Telegram/exec), локальный демон `watchd`,
+очередь задач `jobs` в `web.db`, архиватор публичных Telegram-каналов
+`tgcrawl`, сохранение обхода сайтов в `web.db`, MCP `webdb`, `cross` и
+композитный `recon`; ранее — федеративный веб-поиск с
 проверкой страниц и архивом `web.db`, обход пивотов, открытый веб-мониторинг
 с алертами, гибридный поиск с опциональным ONNX-реранкером, графовая
 аналитика, фото-пайплайн и батч-прогоны. Индекс и всё собранное живут
@@ -35,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/instal
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.5.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.6.0 mcp
 ```
 
 MCP-сервер подключается одной командой (Claude Code):
@@ -48,7 +54,7 @@ claude mcp add sablegrit -- sablegrit mcp --db "$HOME/sablegrit.db"
 как `io.github.MyNameIsNikki/sablegrit` — без своего бинаря, только Docker:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.5.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.6.0 mcp
 ```
 
 Подробности для Claude Desktop, VS Code и Cursor — в [docs/MCP.md](MCP.md).
@@ -411,10 +417,11 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   результатом и итогом; MCP `sablegrit_batch`.
 - **API**: `GET /api/hybrid`, `/api/investigate`, `/api/graph?sel=&hops=&format=`,
   `/api/webdb?action=history|search|entity|docs|stats|prune&…`, `/api/webwatch?action=ls|add|rm|run|alerts|ack|deliver|delivery&…`,
-  `/api/jobs?action=ls|add|show|cancel|run|summary&…`, `/api/tgcrawl?target=&pages=&per_page=&save=`.
-- **MCP**: 28 read-only tools — `sablegrit_webwatch` (веб-мониторы),
+  `/api/jobs?action=ls|add|show|cancel|run|summary&…`, `/api/tgcrawl?target=&pages=&per_page=&save=`,
+  `/api/cross?sel=&limit=`.
+- **MCP**: 29 read-only tools — `sablegrit_webwatch` (веб-мониторы),
   `sablegrit_webdb`, `sablegrit_tgcrawl`, `sablegrit_jobs`, `sablegrit_notify`,
-  `sablegrit_recon` и `model` у `sablegrit_hybrid`.
+  `sablegrit_recon`, `sablegrit_cross` и `model` у `sablegrit_hybrid`.
 
 **Волна 20 — веб-мониторинг и ONNX-реранкер (0.4.0)**
 
@@ -441,7 +448,7 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   в ответе появляются `neural`, `base_score`, `rerank{enabled,model,candidates,note}`.
   Без фичи/модели поиск остаётся полностью офлайн и без моделей (graceful note).
   MCP `sablegrit_hybrid` получил аргумент `model`.
-- **MCP**: 28 read-only tools (в волне 20 добавлен `sablegrit_webwatch`).
+- **MCP**: 29 read-only tools (в волне 20 добавлен `sablegrit_webwatch`).
 
 **Волна 21 — алерты наружу, watchd, очередь задач, Telegram-архив и recon (0.5.0)**
 
@@ -477,6 +484,35 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   страницам, сущности, документы, статистика, чистка (`days`).
 - **Прочее**: `webindex::save_pages` (прямая запись страниц/постов в `web.db`
   с извлечением сущностей и обновлением FTS), 28 MCP-тулов, 77+ тестов.
+
+**Волна 22 — cross-resolve, досье v3, граф-обозреватель, semantic bootstrap, плагины-данные (0.6.0)**
+
+- **Кросс-резолв `cross <selector>`** (`src/cross.rs`, API `/api/cross`,
+  MCP `sablegrit_cross`): точные совпадения идентификаторов (email/phone/
+  username) локального индекса и `web.db` → `confirmed` T1 с числом локальных
+  записей и веб-URL; `local_only`, `web_only`; `conflicts` — множества
+  идентификаторов одного типа различаются; `timeline` — датированные
+  публикации из web.db + локальные источники. В `webindex` добавлены
+  `entities_for_selector` (сущности всех документов, где встречается селектор).
+- **Досье v3**: Markdown/HTML (`dossier`, `--html`) и PDF (`dossier --pdf`)
+  включают секции веб-доказательств, кросс-резолва, таймлайна и конфликтов
+  (`pdf::bytes_with`/`write_with`).
+- **Dashboard**: карточка Graph explorer на вкладке GRAPH (`/api/graph` →
+  canvas-граф + hubs/PageRank/betweenness/modularity), кнопка DELIVER в
+  монитор-карточке и карточка очереди Jobs (add/run/ref/cancel) на вкладке WEB;
+  i18n EN/RU.
+- **`face-cluster <dir>`**: жадная кластеризация локальных дескрипторов
+  (порог, min-size), без модели и сети; дополняет `face --model` (ONNX).
+- **Semantic bootstrap в `hybrid`**: детерминированный офлайн 256-мерный
+  hashed-эмбеддинг (слова + символьные триграммы), смесь 0.65·trigram +
+  0.35·bootstrap; поля `semantic_bootstrap`, `semantic_trigram`,
+  `semantic_backend: bootstrap-hash-256`.
+- **Плагины как данные**: `plugins/*.json` (или `SABLEGRIT_PLUGINS_DIR`,
+  `%APPDATA%/sablegrit/plugins`): `name`, `about`, `target`, HTTPS `url` с
+  `{target}`, безопасные `headers`, `key_env`/`key_header`/`key_prefix`,
+  `extract` (dot-path). Только GET, target percent-encoding, Host/Cookie и
+  т.п. заголовки отбрасываются; `plugin list` показывает `source`.
+- **Тесты/сборки**: 78 тестов; чистые `cargo check` с `--features onnx` и без.
 
 ## Сборка
 
@@ -669,7 +705,8 @@ src/
   notify.rs    доставка алертов: webhook / Telegram / exec, журнал в web.db
   jobs.rs      очередь задач в web.db (web/investigate/hybrid/tgcrawl/sitecrawl)
   watchd.rs    локальный цикл: due-мониторы + доставка + jobs
-  mcp.rs       MCP-сервер: stdio + POST /mcp, 28 read-only tools
+  cross.rs     кросс-резолв локального индекса и web.db, конфликты, таймлайн
+  mcp.rs       MCP-сервер: stdio + POST /mcp, 29 read-only tools
   watch.rs     watchlist и алерты по изменениям индекса
   tui.rs       терминальный дашборд (ratatui)
   telegram.rs  публичный t.me профиль/канал
@@ -720,8 +757,7 @@ src/
   и собственный proxy-пул вместо одного прокси.
 - Детектор лиц (YuNet) перед эмбеддингом: сейчас берётся центр-кроп кадра.
 - Экспорт: MISP push в живой инстанс, OpenCTI, PDF-отчёт по делу с вложениями.
-- Досье v3: PDF-отчёт с веб-доказательствами, таймлайном и GPS-картой;
-  кросс-резолв `web.db` ↔ локальный дамп.
+- Досье: интерактивная GPS-карта в HTML и экспорт в OpenCTI.
 - ONNX-эмбеддинги: детектор лиц YuNet перед эмбеддингом, кластеризация лиц по
   эмбеддингам и готовые модели в поставке — сейчас модель реранкера
   подключается отдельно.

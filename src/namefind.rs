@@ -20,7 +20,7 @@ use crate::store::Store;
 use crate::telegram;
 use crate::wmn::{self, ScanOpts};
 
-const UA: &str = "Sablegrit/0.5 (local OSINT research; passive read-only; name lookup)";
+const UA: &str = "Sablegrit/0.6 (local OSINT research; passive read-only; name lookup)";
 
 pub struct NameOpts {
     /// Extra token for search links, e.g. city.
