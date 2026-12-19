@@ -23,7 +23,7 @@ use crate::crawl::{self, CrawlConfig};
 use crate::{graphx, hybrid, jobs, netpivot, notify};
 use crate::models::Kind;
 use crate::store::Store;
-use crate::{audit, connectors, consent, cross, engines, evidence, face, ingest, mcp, meta, misp, namefind, netplan, netsearch, pdf, plugins, report, resolve, telegram, verify, watch, webindex, webwatch, wmn};
+use crate::{audit, casefile, connectors, consent, cross, engines, evidence, face, ingest, mcp, meta, misp, namefind, netplan, netsearch, pdf, playbook, plugins, report, resolve, telegram, verify, watch, webindex, webwatch, wmn};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -212,6 +212,8 @@ pub fn run(store: Store, db_path: PathBuf, host: String, port: u16) -> Result<()
         .route("/api/tgcrawl", get(tgcrawl_get))
         .route("/api/jobs", get(jobs_get))
         .route("/api/cross", get(cross_get))
+        .route("/api/case", get(case_get))
+        .route("/api/playbook", get(playbook_get))
         .route("/api/hybrid", get(hybrid_get))
         .route("/api/investigate", get(investigate_get))
         .route("/api/graph", get(graph_get))
@@ -826,6 +828,7 @@ async fn webwatch_get(State(state): State<AppState>, Query(q): Query<WebwatchQ>)
         }
         "deliver" => notify::deliver_pending(&wdb, limit, q.retry.unwrap_or(0) != 0)?,
         "delivery" => notify::status(&wdb, limit)?,
+        "diffs" => webwatch::diffs(&wdb, q.target.as_deref().or(q.selector.as_deref()), limit)?,
         _ => webwatch::list(&wdb)?,
     };
     Ok(Json(v))
@@ -855,6 +858,162 @@ async fn cross_get(State(state): State<AppState>, Query(q): Query<CrossQ>) -> Ap
     .map_err(|e| ApiError::bad(format!("task: {e}")))?
     .map_err(ApiError::from)?;
     Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct CaseQ {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    basis: Option<String>,
+    #[serde(default)]
+    dir: Option<String>,
+    #[serde(default)]
+    doc: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default, alias = "sel")]
+    selector: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    out: Option<String>,
+}
+
+async fn case_get(State(state): State<AppState>, Query(q): Query<CaseQ>) -> ApiResult {
+    let wdb = webindex::default_path(&state.db_path);
+    let action = q.action.clone().unwrap_or_else(|| "ls".into());
+    let name = q.name.clone().unwrap_or_default();
+    let lim = q.limit.unwrap_or(100).clamp(1, 500);
+    let need_name = || -> Result<String> {
+        if name.trim().is_empty() {
+            anyhow::bail!("name is required");
+        }
+        Ok(name.trim().to_string())
+    };
+    match action.as_str() {
+        "new" => {
+            let n = need_name()?;
+            let basis = q.basis.clone().unwrap_or_else(|| "consent".into());
+            let dir = q.dir.as_ref().map(std::path::PathBuf::from);
+            let v = casefile::new(&wdb, &n, q.title.as_deref(), q.subject.as_deref(), &basis, dir.as_deref())?;
+            Ok(Json(v))
+        }
+        "ls" => Ok(Json(casefile::list(&wdb)?)),
+        "show" => {
+            let n = need_name()?;
+            Ok(Json(casefile::show(&wdb, &n)?))
+        }
+        "add-doc" => {
+            let n = need_name()?;
+            let doc = q.doc.clone().or_else(|| q.selector.clone()).unwrap_or_default();
+            Ok(Json(casefile::add_doc(&wdb, &n, &doc, q.note.as_deref())?))
+        }
+        "add-file" => {
+            let n = need_name()?;
+            let f = q.file.clone().unwrap_or_default();
+            if f.trim().is_empty() {
+                return Err(ApiError::bad("file is required"));
+            }
+            Ok(Json(casefile::add_file(&wdb, &n, std::path::Path::new(&f), q.source.as_deref(), q.note.as_deref())?))
+        }
+        "note" => {
+            let n = need_name()?;
+            let text = q.text.clone().or_else(|| q.note.clone()).unwrap_or_default();
+            Ok(Json(casefile::add_note(&wdb, &n, &text)?))
+        }
+        "sync" => {
+            let n = need_name()?;
+            let sel = q.selector.clone().or_else(|| q.doc.clone()).unwrap_or_default();
+            Ok(Json(casefile::sync(&wdb, &n, &sel, lim)?))
+        }
+        "report" => {
+            let n = need_name()?;
+            let arc = state.db.clone();
+            let md = tokio::task::spawn_blocking(move || -> Result<String> {
+                let store = arc.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+                casefile::report_md(Some(&store), &wdb, &n)
+            })
+            .await
+            .map_err(|e| ApiError::bad(format!("task: {e}")))?
+            .map_err(ApiError::from)?;
+            Ok(Json(json!({ "name": name, "markdown": md })))
+        }
+        "export" => {
+            let n = need_name()?;
+            let out = q.out.as_ref().map(std::path::PathBuf::from);
+            let arc = state.db.clone();
+            let v = tokio::task::spawn_blocking(move || -> Result<Value> {
+                let store = arc.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+                casefile::export(Some(&store), &wdb, &n, out.as_deref())
+            })
+            .await
+            .map_err(|e| ApiError::bad(format!("task: {e}")))?
+            .map_err(ApiError::from)?;
+            Ok(Json(v))
+        }
+        other => Err(ApiError::bad(format!("unknown case action `{other}` (new|ls|show|add-doc|add-file|note|sync|report|export)"))),
+    }
+}
+
+#[derive(Deserialize)]
+struct PlaybookQ {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default, alias = "sel")]
+    selector: Option<String>,
+    #[serde(default)]
+    out: Option<String>,
+    #[serde(default)]
+    case: Option<String>,
+    #[serde(default)]
+    basis: Option<String>,
+}
+
+async fn playbook_get(State(state): State<AppState>, Query(q): Query<PlaybookQ>) -> ApiResult {
+    let wdb = webindex::default_path(&state.db_path);
+    let action = q.action.clone().unwrap_or_else(|| "ls".into());
+    match action.as_str() {
+        "show" => {
+            let name = q.name.clone().unwrap_or_default();
+            let p = playbook::get(&name)?;
+            Ok(Json(serde_json::to_value(&p).map_err(|e| ApiError::bad(format!("{e:#}")))?))
+        }
+        "run" => {
+            let name = q.name.clone().unwrap_or_else(|| "quick".into());
+            let sel = q.selector.clone().unwrap_or_default();
+            if sel.trim().is_empty() {
+                return Err(ApiError::bad("sel is required"));
+            }
+            let out = q.out.as_ref().map(std::path::PathBuf::from);
+            let case = q.case.clone();
+            let basis = q.basis.clone();
+            let arc = state.db.clone();
+            let v = tokio::task::spawn_blocking(move || -> Result<Value> {
+                let store = arc.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+                playbook::run(&store, &wdb, &name, &sel, out.as_deref(), case.as_deref(), basis.as_deref())
+            })
+            .await
+            .map_err(|e| ApiError::bad(format!("task: {e}")))?
+            .map_err(ApiError::from)?;
+            Ok(Json(v))
+        }
+        _ => Ok(Json(playbook::list())),
+    }
 }
 
 #[derive(Deserialize)]

@@ -1,5 +1,7 @@
 mod audit;
 mod batch;
+mod casefile;
+mod playbook;
 mod consent;
 mod crawl;
 mod engines;
@@ -497,6 +499,18 @@ enum Cmd {
         cmd: EvidenceCmd,
     },
 
+    /// Case engine: evidence locker, items, custody report and bundle export.
+    Case {
+        #[command(subcommand)]
+        cmd: CaseCmd,
+    },
+
+    /// Auto-pivot playbooks: declarative chains of web/plugin/tgcrawl/cross/graph/dossier/case.
+    Playbook {
+        #[command(subcommand)]
+        cmd: PlaybookCmd,
+    },
+
     /// Launch the local dashboard (loopback only).
     Serve {
         #[arg(long, default_value = "127.0.0.1")]
@@ -811,6 +825,15 @@ enum WebwatchCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Watch 2.0: list content diffs recorded between page snapshots.
+    Diffs {
+        /// Watch id or selector.
+        target: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -903,6 +926,111 @@ enum SubjectCmd {
     List,
     /// Forget a subject's basis.
     Rm { entity: String },
+}
+
+#[derive(Subcommand)]
+enum CaseCmd {
+    /// Create a case: locker dir + hash-chained custody log.
+    New {
+        name: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long, default_value = "consent")]
+        basis: String,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List cases.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one case with items and custody verification.
+    Show {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a saved web.db document snapshot to a case.
+    AddDoc {
+        name: String,
+        doc: String,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a local file to a case (hash + custody chain).
+    AddFile {
+        name: String,
+        file: PathBuf,
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Append a note to the custody chain.
+    Note {
+        name: String,
+        text: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sync saved web evidence for a selector into the case.
+    Sync {
+        name: String,
+        selector: String,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render the case report (Markdown).
+    Report {
+        name: String,
+    },
+    /// Export the case as a .tar.gz bundle.
+    Export {
+        name: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PlaybookCmd {
+    /// List builtin and file playbooks.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one playbook definition.
+    Show {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a playbook against a selector.
+    Run {
+        name: String,
+        selector: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        case: Option<String>,
+        #[arg(long)]
+        basis: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1619,6 +1747,94 @@ fn real_main() -> Result<()> {
             }
         }
 
+        Cmd::Case { cmd } => {
+            let wdb = webindex::default_path(&cli.db);
+            match cmd {
+                CaseCmd::New { name, title, subject, basis, dir, json } => {
+                    let v = casefile::new(&wdb, &name, title.as_deref(), subject.as_deref(), &basis, dir.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[+] кейс {} → {}", v["name"].as_str().unwrap_or(""), v["dir"].as_str().unwrap_or(""));
+                    }
+                }
+                CaseCmd::Ls { json } => {
+                    let v = casefile::list(&wdb)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        for c in v["cases"].as_array().into_iter().flatten() {
+                            println!("  {} · {} · items={} · {}", c["name"].as_str().unwrap_or(""), c["title"].as_str().unwrap_or(""), c["items"], c["dir"].as_str().unwrap_or(""));
+                        }
+                    }
+                }
+                CaseCmd::Show { name, json } => {
+                    let v = casefile::show(&wdb, &name)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[=] кейс {} · {} · items={} · custody_ok={}", v["name"].as_str().unwrap_or(""), v["title"].as_str().unwrap_or(""), v["items"].as_array().map(|a| a.len()).unwrap_or(0), v["custody"]["ok"]);
+                    }
+                }
+                CaseCmd::AddDoc { name, doc, note, json } => {
+                    let v = casefile::add_doc(&wdb, &name, &doc, note.as_deref())?;
+                    if json { println!("{}", serde_json::to_string_pretty(&v)?); } else { println!("[+] документ добавлен в {} · sha256 {}", name, v["sha256"].as_str().unwrap_or("")); }
+                }
+                CaseCmd::AddFile { name, file, source, note, json } => {
+                    let v = casefile::add_file(&wdb, &name, &file, source.as_deref(), note.as_deref())?;
+                    if json { println!("{}", serde_json::to_string_pretty(&v)?); } else { println!("[+] файл добавлен в {} · sha256 {}", name, v["sha256"].as_str().unwrap_or("")); }
+                }
+                CaseCmd::Note { name, text, json } => {
+                    let v = casefile::add_note(&wdb, &name, &text)?;
+                    if json { println!("{}", serde_json::to_string_pretty(&v)?); } else { println!("[+] заметка добавлена в {}", name); }
+                }
+                CaseCmd::Sync { name, selector, limit, json } => {
+                    let v = casefile::sync(&wdb, &name, &selector, limit)?;
+                    if json { println!("{}", serde_json::to_string_pretty(&v)?); } else { println!("[=] sync {}: добавлено {} · уже было {} · найдено {}", name, v["added"], v["duplicates"], v["documents_found"]); }
+                }
+                CaseCmd::Report { name } => {
+                    let md = casefile::report_md(Some(&store), &wdb, &name)?;
+                    println!("{md}");
+                }
+                CaseCmd::Export { name, out, json } => {
+                    let v = casefile::export(Some(&store), &wdb, &name, out.as_deref())?;
+                    if json { println!("{}", serde_json::to_string_pretty(&v)?); } else { println!("[+] экспорт {} → {} ({} байт)", name, v["path"].as_str().unwrap_or(""), v["bytes"]); }
+                }
+            }
+        }
+
+        Cmd::Playbook { cmd } => {
+            let wdb = webindex::default_path(&cli.db);
+            match cmd {
+                PlaybookCmd::Ls { json } => {
+                    let v = playbook::list();
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        for p in v["playbooks"].as_array().into_iter().flatten() {
+                            println!("  {} · {} · steps={} · {}", p["name"].as_str().unwrap_or(""), p["about"].as_str().unwrap_or(""), p["steps"].as_array().map(|a| a.len()).unwrap_or(0), p["source"].as_str().unwrap_or(""));
+                        }
+                    }
+                }
+                PlaybookCmd::Show { name, json } => {
+                    let p = playbook::get(&name)?;
+                    let v = serde_json::to_value(&p)?;
+                    if json { println!("{}", serde_json::to_string_pretty(&v)?); } else { println!("{}", serde_json::to_string_pretty(&v)?); }
+                }
+                PlaybookCmd::Run { name, selector, out, case, basis, json } => {
+                    let v = playbook::run(&store, &wdb, &name, &selector, out.as_deref(), case.as_deref(), basis.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[=] плейбук {} · {} · out {}", v["playbook"].as_str().unwrap_or(""), v["selector"].as_str().unwrap_or(""), v["out"].as_str().unwrap_or(""));
+                        for s in v["steps"].as_array().into_iter().flatten() {
+                            println!("  {} · {} · {} мс", s["op"].as_str().unwrap_or(""), if s["ok"].as_bool().unwrap_or(false) { "ok" } else { "error" }, s["ms"]);
+                        }
+                    }
+                }
+            }
+        }
+
         Cmd::Evidence { cmd } => match cmd {
             EvidenceCmd::Init {
                 dir,
@@ -2262,6 +2478,23 @@ fn real_main() -> Result<()> {
                                     println!("    ! alert #{} {}: {}", r["alert_id"], r["channel"].as_str().unwrap_or(""), r["error"].as_str().unwrap_or(""));
                                 }
                             }
+                        }
+                    }
+                }
+                WebwatchCmd::Diffs { target, limit, json } => {
+                    let v = webwatch::diffs(&path, target.as_deref(), limit)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[=] диффов: {}", v["count"]);
+                        for d in v["diffs"].as_array().into_iter().flatten() {
+                            println!(
+                                "  #{} {} {} · +{} -{} строк · +{} -{} сущностей",
+                                d["id"], d["selector"].as_str().unwrap_or(""), d["url"].as_str().unwrap_or(""),
+                                d["added_lines"], d["removed_lines"],
+                                d["added_entities"].as_array().map(|a| a.len()).unwrap_or(0),
+                                d["removed_entities"].as_array().map(|a| a.len()).unwrap_or(0)
+                            );
                         }
                     }
                 }

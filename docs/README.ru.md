@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/instal
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.6.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.7.0 mcp
 ```
 
 MCP-сервер подключается одной командой (Claude Code):
@@ -54,7 +54,7 @@ claude mcp add sablegrit -- sablegrit mcp --db "$HOME/sablegrit.db"
 как `io.github.MyNameIsNikki/sablegrit` — без своего бинаря, только Docker:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.6.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.7.0 mcp
 ```
 
 Подробности для Claude Desktop, VS Code и Cursor — в [docs/MCP.md](MCP.md).
@@ -418,10 +418,11 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
 - **API**: `GET /api/hybrid`, `/api/investigate`, `/api/graph?sel=&hops=&format=`,
   `/api/webdb?action=history|search|entity|docs|stats|prune&…`, `/api/webwatch?action=ls|add|rm|run|alerts|ack|deliver|delivery&…`,
   `/api/jobs?action=ls|add|show|cancel|run|summary&…`, `/api/tgcrawl?target=&pages=&per_page=&save=`,
-  `/api/cross?sel=&limit=`.
-- **MCP**: 29 read-only tools — `sablegrit_webwatch` (веб-мониторы),
+  `/api/cross?sel=&limit=`, `/api/case?action=new|ls|show|add-doc|add-file|note|sync|report|export&…`,
+  `/api/playbook?action=list|show|run&name=&sel=&…`.
+- **MCP**: 31 read-only tools - `sablegrit_webwatch` (веб-мониторы),
   `sablegrit_webdb`, `sablegrit_tgcrawl`, `sablegrit_jobs`, `sablegrit_notify`,
-  `sablegrit_recon`, `sablegrit_cross` и `model` у `sablegrit_hybrid`.
+  `sablegrit_recon`, `sablegrit_cross`, `sablegrit_case`, `sablegrit_playbook` и `model` у `sablegrit_hybrid`.
 
 **Волна 20 — веб-мониторинг и ONNX-реранкер (0.4.0)**
 
@@ -448,7 +449,7 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   в ответе появляются `neural`, `base_score`, `rerank{enabled,model,candidates,note}`.
   Без фичи/модели поиск остаётся полностью офлайн и без моделей (graceful note).
   MCP `sablegrit_hybrid` получил аргумент `model`.
-- **MCP**: 29 read-only tools (в волне 20 добавлен `sablegrit_webwatch`).
+- **MCP**: 31 read-only tools (в волне 20 добавлен `sablegrit_webwatch`).
 
 **Волна 21 — алерты наружу, watchd, очередь задач, Telegram-архив и recon (0.5.0)**
 
@@ -484,6 +485,14 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   страницам, сущности, документы, статистика, чистка (`days`).
 - **Прочее**: `webindex::save_pages` (прямая запись страниц/постов в `web.db`
   с извлечением сущностей и обновлением FTS), 28 MCP-тулов, 77+ тестов.
+
+**Волна 23 — кейс-движок, хранилище доказательств, плейбуки, Watch 2.0 (0.7.0)**
+
+- **Кейс-движок `case`** (`src/casefile.rs`): кейсы в `web.db` (`cases`, `case_items`) + hash-chained папка custody (`cases/<name>/`). CLI `case new <name> [--title] [--subject] [--basis] [--dir]`, `ls`, `show`, `add-doc <name> <id|url>` (снимок сохранённой страницы в цепочку), `add-file`, `note`, `sync <name> <selector>`, `report` (Markdown с проверкой цепочки и досье), `export [--out]` (`.tar.gz`; отказ при битой цепочке). API `/api/case`, MCP `sablegrit_case`.
+- **Плейбуки `playbook`** (`src/playbook.rs`): декларативные JSON-рецепты (`SABLEGRIT_PLAYBOOKS_DIR`, `./playbooks`, `%APPDATA%/sablegrit/playbooks`) + встроенные `local` (cross → graph → md-досье → case, офлайн), `quick` и `deep` (веб-поиск → cross → graph → досье md/pdf → case). Операции `web`, `plugin`, `tgcrawl`, `cross`, `graph`, `dossier`, `case`; шаблоны `{selector}`, `{kind}`, `{value}`, `{name}`, `{out}`, `{case}`; артефакты в `pivot-<name>-<slug>/`. CLI `playbook ls|show|run`, API `/api/playbook`, MCP `sablegrit_playbook`, job kind `playbook`.
+- **Watch 2.0**: снимки текста страниц (`web_watch_snapshots`), при изменении — построчный diff и дельта сущностей (`web_watch_diffs`) + алерт `content_changed` (high при изменении сущностей или T0/T1). CLI `webwatch diffs`, API `/api/webwatch?action=diffs`, поле `changed` в run.
+- **Dashboard**: вкладка CASE (создать кейс, sync веб-доказательств, показать items/custody, экспорт) с i18n EN/RU.
+- **Тесты/сборки**: 83 теста; чистые `cargo check` с `--features onnx` и без.
 
 **Волна 22 — cross-resolve, досье v3, граф-обозреватель, semantic bootstrap, плагины-данные (0.6.0)**
 
@@ -544,6 +553,12 @@ sablegrit --db leaks.db search "email:bob@test.ru" --source demo
 sablegrit --db leaks.db sources
 sablegrit --db leaks.db search "user00042" --source coleak2024
 sablegrit --db leaks.db drop coleak2024 --yes
+sablegrit --db leaks.db cross username:neo --json
+sablegrit --db leaks.db case new op-neo --subject username:neo --title "Operation Neo"
+sablegrit --db leaks.db case sync op-neo username:neo --json
+sablegrit --db leaks.db case export op-neo --out op-neo.tar.gz
+sablegrit --db leaks.db playbook run deep username:neo --case op-neo --json
+sablegrit --db leaks.db webwatch diffs username:neo --json
 
 # статистика индекса
 sablegrit --db leaks.db stats
@@ -706,7 +721,9 @@ src/
   jobs.rs      очередь задач в web.db (web/investigate/hybrid/tgcrawl/sitecrawl)
   watchd.rs    локальный цикл: due-мониторы + доставка + jobs
   cross.rs     кросс-резолв локального индекса и web.db, конфликты, таймлайн
-  mcp.rs       MCP-сервер: stdio + POST /mcp, 29 read-only tools
+  casefile.rs  кейс-движок: кейсы в web.db, evidence locker, отчёт, экспорт .tar.gz
+  playbook.rs  декларативные плейбуки: web/plugin/tgcrawl/cross/graph/dossier/case
+  mcp.rs       MCP-сервер: stdio + POST /mcp, 31 read-only tools
   watch.rs     watchlist и алерты по изменениям индекса
   tui.rs       терминальный дашборд (ratatui)
   telegram.rs  публичный t.me профиль/канал

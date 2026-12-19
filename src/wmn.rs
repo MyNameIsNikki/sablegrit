@@ -18,7 +18,7 @@ use crate::store::Store;
 
 const DATA_URL: &str =
     "https://raw.githubusercontent.com/WebBreacher/WhatsMyName/main/wmn-data.json";
-const UA: &str = "Sablegrit/0.1 (local OSINT research; passive read-only; no-exec)";
+const UA: &str = "Sablegrit/0.7 (local OSINT research; passive read-only; no-exec)";
 const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug)]

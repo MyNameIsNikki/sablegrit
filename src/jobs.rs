@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use crate::store::Store;
 
-pub const KINDS: &[&str] = &["web", "investigate", "hybrid", "tgcrawl", "sitecrawl"];
+pub const KINDS: &[&str] = &["web", "investigate", "hybrid", "tgcrawl", "sitecrawl", "playbook"];
 
 fn unix_now() -> i64 {
     SystemTime::now()
@@ -303,6 +303,14 @@ fn execute(store: &mut Store, web_db: &Path, kind: &str, params: &Value) -> Resu
                 r["saved"] = json!(n);
             }
             Ok(r)
+        }
+        "playbook" => {
+            let name = s(params, "name").or_else(|| s(params, "playbook")).unwrap_or_else(|| "quick".into());
+            let selector = s(params, "selector").or_else(|| s(params, "query")).or_else(|| s(params, "target")).ok_or_else(|| anyhow!("playbook job needs `selector`"))?;
+            let out = s(params, "out").map(std::path::PathBuf::from);
+            let case = s(params, "case");
+            let basis = s(params, "basis");
+            crate::playbook::run(store, web_db, &name, &selector, out.as_deref(), case.as_deref(), basis.as_deref())
         }
         other => Err(anyhow!("unsupported job kind `{other}`")),
     }

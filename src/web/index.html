@@ -101,6 +101,7 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
       <button data-tab="srch" data-i18n="tab_search"></button>
       <button data-tab="name" data-i18n="tab_name"></button>
       <button data-tab="web" data-i18n="tab_web"></button>
+      <button data-tab="case" data-i18n="tab_case"></button>
       <button data-tab="self" data-i18n="tab_self"></button>
       <button data-tab="vec" data-i18n="tab_vec"></button>
       <button data-tab="watch" data-i18n="tab_watch"></button>
@@ -260,6 +261,15 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
       </section>
     </div>
 
+    <div id="panel-case" style="display:none">
+      <section><h2 data-i18n="case_h"></h2>
+        <div style="display:flex;gap:5px"><input id="casename" style="flex:1" data-i18n-ph="case_name_ph"><button id="casenew" data-i18n="case_new"></button></div>
+        <div style="display:flex;gap:5px;margin-top:5px"><input id="casesel" style="flex:1" data-i18n-ph="case_sel_ph"><button id="casesync" data-i18n="case_sync"></button></div>
+        <div style="display:flex;gap:5px;margin-top:5px;flex-wrap:wrap"><button id="caseref" data-i18n="case_refresh"></button><button id="caseexport" data-i18n="case_export"></button></div>
+        <div id="caseout" class="dim" style="font-size:11px;margin-top:6px;white-space:normal"></div>
+      </section>
+    </div>
+
     <section><h2 data-i18n="node_h"></h2><div id="nodeinfo" class="dim" data-i18n="node_click"></div></section>
   </aside>
   <div id="stage"><canvas id="graph"></canvas></div>
@@ -278,7 +288,7 @@ en:{
  title:'Sablegrit — console',lang_title:'Interface language',
  q_ph:'email: / phone: / username: / hash: … or any text: name, @handle, domain, phone — web: searches the internet',
  go:'RESOLVE',find:'SEARCH',
- tab_graph:'GRAPH',tab_search:'SEARCH',tab_name:'NAME',tab_web:'WEB',tab_self:'SELF',tab_vec:'VECTORS',tab_watch:'WATCH',tab_meta:'META',tab_ing:'INGEST',
+ tab_graph:'GRAPH',tab_search:'SEARCH',tab_name:'NAME',tab_web:'WEB',tab_case:'CASE',tab_self:'SELF',tab_vec:'VECTORS',tab_watch:'WATCH',tab_meta:'META',tab_ing:'INGEST',
  stat_line:'{records} records · {sources} sources · FTS5 {fts} · up {uptime}',fts_on:'on',fts_off:'off',
  clusters_h:'Clusters',clusters_none:'no selection',clusters_empty:'no clusters',
  timeline_h:'Timeline',export_h:'Export',basis:'legal basis: {label}',
@@ -352,13 +362,14 @@ en:{
  graphx_h:'Graph explorer',graphx_ph:'selector: username:neo / email:a@b.c / name',graphx_go:'BUILD GRAPH',graphx_none:'enter a selector to build the identity graph',graphx_done:'graph: {n} nodes · {e} edges · communities {c} · density {d}',
  webwatch_deliver:'DELIVER',webwatch_no_channels:'no delivery channels configured (SABLEGRIT_WEBHOOK_URL / SABLEGRIT_TG_BOT_TOKEN+SABLEGRIT_TG_CHAT_ID / SABLEGRIT_ALERT_EXEC)',webwatch_delivery:'delivered: sent {s} · failed {f} · pending {p}',
  jobs_h:'Job queue',jobs_add:'+ QUEUE',jobs_run:'RUN',jobs_query_ph:'query / url / channel',jobs_empty:'queue is empty',jobs_counts:'queued {q} · done {d} · error {e}',jobs_need_query:'enter a query, url or channel',jobs_run_done:'jobs: processed {p} · ok {o} · failed {f}',
+ case_h:'Case engine + evidence locker',case_name_ph:'new case name (a-z 0-9 _ -)',case_new:'+ CASE',case_sel_ph:'case name for sync / export',case_sync:'SYNC WEB EVIDENCE',case_refresh:'REFRESH',case_export:'EXPORT .tar.gz',case_empty:'No cases yet: create one, then sync saved web.db evidence for a selector.',case_show:'SHOW',case_need_name:'enter a case name',case_need_sel:'enter a case name and a selector (search box)',case_created:'case «{name}» created',case_synced:'case «{name}»: synced {added} of {found} saved documents',
  node_h:'Node',node_click:'click a node in the graph',drop_overlay:'DROP FILE'
 },
 ru:{
  title:'Sablegrit — консоль',lang_title:'Язык интерфейса',
  q_ph:'email: / phone: / username: / hash: … или любой текст: ФИО, @ник, домен, телефон — web: ищет в интернете',
  go:'В ГРАФ',find:'ИСКАТЬ',
- tab_graph:'ГРАФ',tab_search:'ПОИСК',tab_name:'ФИО',tab_web:'ВЕБ',tab_self:'АУДИТ',tab_vec:'СЕТЬ',tab_watch:'WATCH',tab_meta:'МЕТА',tab_ing:'ДАМПЫ',
+ tab_graph:'ГРАФ',tab_search:'ПОИСК',tab_name:'ФИО',tab_web:'ВЕБ',tab_case:'КЕЙС',tab_self:'АУДИТ',tab_vec:'СЕТЬ',tab_watch:'WATCH',tab_meta:'МЕТА',tab_ing:'ДАМПЫ',
  stat_line:'{records} записей · {sources} источников · FTS5 {fts} · аптайм {uptime}',fts_on:'вкл',fts_off:'выкл',
  clusters_h:'Кластеры',clusters_none:'ничего не выбрано',clusters_empty:'кластеров нет',
  timeline_h:'Таймлайн',export_h:'Экспорт',basis:'правовое основание: {label}',
@@ -432,6 +443,7 @@ ru:{
  graphx_h:'Обозреватель графа',graphx_ph:'селектор: username:neo / email:a@b.c / имя',graphx_go:'ПОСТРОИТЬ ГРАФ',graphx_none:'введи селектор, чтобы построить граф связей',graphx_done:'граф: {n} узлов · {e} связей · сообществ {c} · плотность {d}',
  webwatch_deliver:'ДОСТАВИТЬ',webwatch_no_channels:'каналы доставки не настроены (SABLEGRIT_WEBHOOK_URL / SABLEGRIT_TG_BOT_TOKEN+SABLEGRIT_TG_CHAT_ID / SABLEGRIT_ALERT_EXEC)',webwatch_delivery:'доставка: отправлено {s} · ошибок {f} · в очереди {p}',
  jobs_h:'Очередь задач',jobs_add:'+ В ОЧЕРЕДЬ',jobs_run:'ЗАПУСТИТЬ',jobs_query_ph:'запрос / url / канал',jobs_empty:'очередь пуста',jobs_counts:'queued {q} · done {d} · error {e}',jobs_need_query:'введи запрос, url или канал',jobs_run_done:'задачи: обработано {p} · успешно {o} · ошибок {f}',
+ case_h:'Кейс-движок и хранилище доказательств',case_name_ph:'имя кейса (a-z 0-9 _ -)',case_new:'+ КЕЙС',case_sel_ph:'имя кейса для sync / экспорта',case_sync:'СИНХРОНИЗИРОВАТЬ ВЕБ-ДОКАЗАТЕЛЬСТВА',case_refresh:'ОБНОВИТЬ',case_export:'ЭКСПОРТ .tar.gz',case_empty:'Кейсов пока нет: создай кейс и синхронизируй сохранённые доказательства из web.db по селектору.',case_show:'ПОКАЗАТЬ',case_need_name:'введи имя кейса',case_need_sel:'введи имя кейса и селектор (в строке поиска)',case_created:'кейс «{name}» создан',case_synced:'кейс «{name}»: добавлено {added} из {found} сохранённых документов',
  node_h:'Узел',node_click:'кликни по узлу графа',drop_overlay:'БРОСЬ ФАЙЛ СЮДА'
 }};
 const EXAMPLES={
@@ -464,13 +476,14 @@ for(const n of nodes){const c=color[n.kind]||'#33ff66';ctx.beginPath();ctx.arc(n
 (function loop(){tick();draw();requestAnimationFrame(loop);})();
 
 /* ---- tabs ---- */
-const TABS=['sig','srch','name','web','self','vec','watch','meta','ing'];
+const TABS=['sig','srch','name','web','case','self','vec','watch','meta','ing'];
 function switchTab(name){
   document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab===name));
   for(const tab of TABS)$('panel-'+tab).style.display=tab===name?'':'none';
   if(name==='watch')loadWatch();
   if(name==='web'&&!webCatalog.length)loadWebEngines();
   if(name==='web'){loadWebWatch();loadJobs();}
+  if(name==='case')loadCases();
 }
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));
 
@@ -947,6 +960,45 @@ $('jobsadd').onclick=()=>addJob();
 $('jobsrun').onclick=()=>runJobs();
 $('jobsref').onclick=()=>loadJobs();
 $('jobsout').addEventListener('click',async e=>{const el=e.target.closest('[data-j]');if(!el)return;try{await api('/api/jobs?action=cancel&id='+encodeURIComponent(el.dataset.id));await loadJobs();}catch(err){log(String(err),'e');}});
+
+/* ---- case engine ---- */
+let caseData={cases:[]};
+async function loadCases(){try{const r=await api('/api/case?action=ls');caseData=r||{cases:[]};renderCases();}catch(e){}}
+function renderCases(){
+  const box=$('caseout');if(!box)return;
+  const cs=caseData.cases||[];
+  if(!cs.length){box.innerHTML='<span class="dim">'+esc(t('case_empty'))+'</span>';return;}
+  box.innerHTML=cs.map(c=>`<div class="ctx"><span class="pill">${esc(c.name)}</span> <span class="dim">${esc(c.title||'')} · items ${c.items??0} · ${esc(c.basis||'')}</span> <button data-ca="show" data-n="${esc(c.name)}">${esc(t('case_show'))}</button></div>`).join('');
+}
+async function newCase(){
+  const n=$('casename').value.trim();
+  if(!n){log(t('case_need_name'),'w');return;}
+  try{await api('/api/case?action=new&name='+encodeURIComponent(n));$('casesel').value=n;log(t('case_created',{name:n}));await loadCases();}catch(e){log(String(e),'e');}
+}
+async function syncCase(){
+  const n=$('casesel').value.trim();
+  if(!n){log(t('case_need_sel'),'w');return;}
+  const sel=($('q').value||'').trim()||n;
+  try{const r=await api('/api/case?action=sync&name='+encodeURIComponent(n)+'&sel='+encodeURIComponent(sel));log(t('case_synced',{name:n,added:r.added??0,found:r.documents_found??0}));await loadCases();}catch(e){log(String(e),'e');}
+}
+$('casenew').onclick=()=>newCase();
+$('caseref').onclick=()=>loadCases();
+$('casesync').onclick=()=>syncCase();
+$('caseexport').onclick=async()=>{
+  const n=$('casesel').value.trim();
+  if(!n){log(t('case_need_name'),'w');return;}
+  try{const r=await api('/api/case?action=export&name='+encodeURIComponent(n));log('export: '+(r.path||'')+' ('+(r.bytes??0)+' B)');}catch(e){log(String(e),'e');}
+};
+$('caseout').addEventListener('click',async e=>{
+  const el=e.target.closest('[data-ca]');if(!el)return;
+  const n=el.dataset.n;
+  try{
+    const r=await api('/api/case?action=show&name='+encodeURIComponent(n));
+    const ok=r.custody&&r.custody.ok;
+    $('caseout').innerHTML=`<div class="dim">${esc(n)} · custody ${ok?'OK':'FAIL'} · items ${r.item_count??0}</div>`+(r.items||[]).map(i=>`<div class="ctx"><span class="pill">${esc(i.kind)}</span> ${esc(i.title||i.ref||'')} <span class="dim">${esc(i.note||'')}</span></div>`).join('')+`<button data-ca="back">${esc(t('case_refresh'))}</button>`;
+    if(el.dataset.ca==='back')return;
+  }catch(err){log(String(err),'e');}
+});
 
 /* ---- graph explorer ---- */
 async function runGraphExplorer(){

@@ -103,6 +103,29 @@ pub fn add(dir: &Path, file: &Path, source: Option<&str>, note: Option<&str>) ->
     }))
 }
 
+/// Append a free-form note event to the custody chain (nothing is hashed).
+pub fn note(dir: &Path, text: &str, actor: &str) -> Result<Value> {
+    let manifest = dir.join("manifest.json");
+    if !manifest.exists() {
+        bail!(
+            "{} is not a case folder; run `sablegrit evidence init` first",
+            dir.display()
+        );
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        bail!("empty note");
+    }
+    append(
+        dir,
+        json!({
+            "action": "note",
+            "note": text,
+            "actor": if actor.trim().is_empty() { "sablegrit" } else { actor.trim() },
+        }),
+    )
+}
+
 /// Recompute the chain and every referenced file hash.
 pub fn verify(dir: &Path) -> Result<Value> {
     let chain = dir.join("chain.jsonl");

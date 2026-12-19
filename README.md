@@ -92,6 +92,10 @@ Network features are explicit, passive and public-GET only.
 - **Composite recon** - MCP `sablegrit_recon` chains open-web search (saved to
   `web.db`) + web-db evidence + local identity-resolution graph analytics in
   one call.
+- **Case engine + evidence locker (`case`)** - cases live in `web.db` (`cases`, `case_items`) and own a hash-chained custody folder (`cases/<name>/`). CLI `case new <name> [--title] [--subject] [--basis] [--dir]`, `ls`, `show`, `add-doc <name> <doc-id|url>` (snapshots the saved page into the chain), `add-file`, `note`, `sync <name> <selector>`, `report` (Markdown with custody status and subject dossier), `export [--out]` (`.tar.gz` bundle; refuses a broken chain). API `/api/case?action=...`, MCP `sablegrit_case`.
+- **Auto-pivot playbooks (`playbook`)** - declarative JSON recipes (`SABLEGRIT_PLAYBOOKS_DIR`, `./playbooks`, `%APPDATA%/sablegrit/playbooks`) merged with builtins: `local` (cross → graph → Markdown dossier → case, fully offline), `quick` and `deep` (open-web search → cross → graph → dossier md/pdf → case). Ops: `web`, `plugin`, `tgcrawl`, `cross`, `graph`, `dossier`, `case`; templates `{selector}`, `{kind}`, `{value}`, `{name}`, `{out}`, `{case}`; artifacts go to `pivot-<name>-<slug>/` (graph.json, dossier.*, playbook-result.json). CLI `playbook ls|show|run <name> <selector> [--out] [--case] [--basis]`, API `/api/playbook`, MCP `sablegrit_playbook`, job kind `playbook`.
+- **Watch 2.0 content diffs** - each run stores saved page-text snapshots (`web_watch_snapshots`); when a page changes it records a line-level diff and entity delta (`web_watch_diffs`) and raises a `content_changed` alert (high severity on entity changes or T0/T1 pages). CLI `webwatch diffs [target] [--limit]`, API `/api/webwatch?action=diffs`, `changed` count in run output.
+- **Dashboard CASE tab** - create cases, sync saved web.db evidence for a selector, inspect items/custody and export a bundle; localized EN/RU.
 - **Cross-resolution & dossier v3 (`cross`)** - `cross <selector>` matches the
   local index against saved `web.db` evidence: exact identifier links present
   on both sides (T1), local-only / web-only values, attribute mismatches
@@ -129,7 +133,7 @@ Network features are explicit, passive and public-GET only.
 - **Accountability built in** - legal-basis registry with `--strict` gate,
   evidence chain with hashes (`evidence init/add/verify`), self-exposure
   audit, STIX 2.1 and MISP 2.4 export.
-- **MCP server** - 29 read-only tools, 4 resources + 5 templates, 3 review prompts;
+- **MCP server** - 31 tools (read-only reconnaissance plus local case/playbook writes), 4 resources + 5 templates, 3 review prompts;
   stdio or `POST /mcp`, plus a phosphor-green local dashboard on
   `127.0.0.1:6767` and a TUI with watchlist alerts.
 
@@ -152,7 +156,7 @@ lands in `target/release/sablegrit`. Docker, including the prebuilt GHCR image:
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.6.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.7.0 mcp
 ```
 
 Connect the MCP server in one command (Claude Code):
@@ -165,7 +169,7 @@ It is also in the [official MCP registry](https://registry.modelcontextprotocol.
 as `io.github.MyNameIsNikki/sablegrit` — no local binary needed, Docker only:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.6.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.7.0 mcp
 ```
 
 Claude Desktop, VS Code and Cursor configs: [docs/MCP.md](docs/MCP.md).
@@ -200,6 +204,11 @@ sablegrit --db leaks.db jobs add web query="torvalds" engines=github mode=fast
 sablegrit --db leaks.db jobs add hybrid query="утечка email"
 sablegrit --db leaks.db jobs run --json
 sablegrit --db leaks.db cross username:neo --json
+sablegrit --db leaks.db case new op-neo --subject username:neo --title "Operation Neo"
+sablegrit --db leaks.db case sync op-neo username:neo --json
+sablegrit --db leaks.db case export op-neo --out op-neo.tar.gz
+sablegrit --db leaks.db playbook run deep username:neo --case op-neo --json
+sablegrit --db leaks.db webwatch diffs username:neo --json
 sablegrit --db leaks.db face-cluster ./pictures --threshold 0.9 --json
 sablegrit --db leaks.db hybrid "password leak" --model models/minilm.onnx --json
 sablegrit --db leaks.db serve --port 6767

@@ -130,6 +130,31 @@ fn init_schema(conn: &Connection) -> Result<()> {
             ack INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_web_watch_alerts_watch ON web_watch_alerts(watch_id, ack);
+        CREATE TABLE IF NOT EXISTS web_watch_snapshots (
+            watch_id INTEGER NOT NULL,
+            url TEXT NOT NULL,
+            ts TEXT NOT NULL,
+            sha256 TEXT,
+            title TEXT,
+            text TEXT,
+            PRIMARY KEY (watch_id, url)
+        );
+        CREATE TABLE IF NOT EXISTS web_watch_diffs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            watch_id INTEGER NOT NULL,
+            url TEXT NOT NULL,
+            ts TEXT NOT NULL,
+            prev_sha TEXT,
+            sha TEXT,
+            title TEXT,
+            added_lines INTEGER NOT NULL DEFAULT 0,
+            removed_lines INTEGER NOT NULL DEFAULT 0,
+            added_entities TEXT,
+            removed_entities TEXT,
+            diff TEXT,
+            alert_id INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_web_watch_diffs_watch ON web_watch_diffs(watch_id, id);
         "#,
     )?;
     Ok(())
@@ -426,6 +451,218 @@ pub fn ack(web_db: &Path, id: Option<i64>, all: bool) -> Result<Value> {
     Ok(json!({ "acked": n, "unread": unread }))
 }
 
+fn sha256_hex(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(s.as_bytes());
+    hex::encode(h.finalize())
+}
+
+fn norm_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.trim_end().to_string())
+        .filter(|l| !l.trim().is_empty())
+        .take(600)
+        .collect()
+}
+
+/// Line-level LCS diff (capped at 600 non-empty lines per side). Returns
+/// `(added, removed, preview)` where preview lines are prefixed with `+`/`-`.
+pub fn diff_lines(old: &str, new: &str) -> (usize, usize, Vec<String>) {
+    let a = norm_lines(old);
+    let b = norm_lines(new);
+    let (n, m) = (a.len(), b.len());
+    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    for i in 1..=n {
+        for j in 1..=m {
+            dp[i][j] = if a[i - 1] == b[j - 1] {
+                dp[i - 1][j - 1] + 1
+            } else {
+                dp[i - 1][j].max(dp[i][j - 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (n, m);
+    let mut rev: Vec<String> = Vec::new();
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    while i > 0 || j > 0 {
+        if i > 0 && j > 0 && a[i - 1] == b[j - 1] {
+            i -= 1;
+            j -= 1;
+        } else if i > 0 && (j == 0 || dp[i - 1][j] >= dp[i][j - 1]) {
+            removed += 1;
+            if rev.len() < 80 {
+                let s: String = a[i - 1].chars().take(200).collect();
+                rev.push(format!("-{s}"));
+            }
+            i -= 1;
+        } else {
+            added += 1;
+            if rev.len() < 80 {
+                let s: String = b[j - 1].chars().take(200).collect();
+                rev.push(format!("+{s}"));
+            }
+            j -= 1;
+        }
+    }
+    rev.reverse();
+    (added, removed, rev)
+}
+
+fn entity_keys(text: &str) -> HashSet<String> {
+    webindex::extract_entities(text)
+        .into_iter()
+        .map(|(k, v)| format!("{k}:{}", v.to_ascii_lowercase()))
+        .collect()
+}
+
+/// Watch 2.0: compare fetched page text with the stored snapshot for this
+/// (watch, url). On change writes a diff row and a `content_changed` alert.
+/// First sight only records the snapshot and returns `None`.
+#[allow(clippy::too_many_arguments)]
+fn record_snapshot(
+    conn: &Connection,
+    watch_id: i64,
+    url: &str,
+    title: &str,
+    text: &str,
+    tier: &str,
+    now: &str,
+    engines: &str,
+) -> Result<Option<Value>> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let sha = sha256_hex(text);
+    let prev: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT sha256, text FROM web_watch_snapshots WHERE watch_id = ?1 AND url = ?2",
+            params![watch_id, url],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((psha, ptext)) = prev {
+        let ptext = ptext.unwrap_or_default();
+        if psha != sha && ptext != text {
+            let (added, removed, preview) = diff_lines(&ptext, text);
+            let pe = entity_keys(&ptext);
+            let ne = entity_keys(text);
+            let mut ae: Vec<String> = ne.difference(&pe).cloned().collect();
+            ae.sort();
+            let mut re: Vec<String> = pe.difference(&ne).cloned().collect();
+            re.sort();
+            let entity_changed = !ae.is_empty() || !re.is_empty();
+            let severity = if entity_changed || matches!(tier, "T0" | "T1") {
+                "high"
+            } else {
+                "info"
+            };
+            let payload = json!({
+                "url": url, "title": title, "tier": tier, "prev_sha": psha, "sha": sha,
+                "added_lines": added, "removed_lines": removed,
+                "added_entities": ae, "removed_entities": re, "diff_preview": preview,
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO web_watch_diffs
+                    (watch_id, url, ts, prev_sha, sha, title, added_lines, removed_lines, added_entities, removed_entities, diff)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    watch_id, url, now, psha, sha, title, added as i64, removed as i64,
+                    json!(ae).to_string(), json!(re).to_string(), preview.join("\n")
+                ],
+            )?;
+            let diff_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO web_watch_alerts
+                    (watch_id, ts, kind, severity, url, title, tier, prev_tier, engines, payload, ack)
+                 VALUES (?1, ?2, 'content_changed', ?3, ?4, ?5, ?6, NULL, ?7, ?8, 0)",
+                params![watch_id, now, severity, url, title, tier, engines, payload],
+            )?;
+            let alert_id = conn.last_insert_rowid();
+            conn.execute(
+                "UPDATE web_watch_diffs SET alert_id = ?1 WHERE id = ?2",
+                params![alert_id, diff_id],
+            )?;
+            conn.execute(
+                "INSERT INTO web_watch_snapshots (watch_id, url, ts, sha256, title, text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(watch_id, url) DO UPDATE SET ts = excluded.ts, sha256 = excluded.sha256, title = excluded.title, text = excluded.text",
+                params![watch_id, url, now, sha, title, text],
+            )?;
+            return Ok(Some(json!({
+                "kind": "content_changed", "severity": severity, "url": url, "title": title,
+                "tier": tier, "diff_id": diff_id, "added_lines": added, "removed_lines": removed,
+                "added_entities": ae, "removed_entities": re, "engines": engines,
+            })));
+        }
+        if psha != sha {
+            conn.execute(
+                "UPDATE web_watch_snapshots SET ts = ?1, sha256 = ?2, title = ?3, text = ?4 WHERE watch_id = ?5 AND url = ?6",
+                params![now, sha, title, text, watch_id, url],
+            )?;
+        }
+        return Ok(None);
+    }
+    conn.execute(
+        "INSERT INTO web_watch_snapshots (watch_id, url, ts, sha256, title, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![watch_id, url, now, sha, title, text],
+    )?;
+    Ok(None)
+}
+
+/// Watch 2.0: list recorded content diffs (optionally for one watch id/selector).
+pub fn diffs(web_db: &Path, target: Option<&str>, limit: usize) -> Result<Value> {
+    let conn = open_watch_db(web_db, true)?;
+    let lim = limit.clamp(1, 500) as i64;
+    let mut out: Vec<Value> = Vec::new();
+    let sql = "SELECT d.id, w.selector, d.watch_id, d.url, d.ts, d.prev_sha, d.sha, d.title,
+                      d.added_lines, d.removed_lines, d.added_entities, d.removed_entities, d.diff, d.alert_id
+               FROM web_watch_diffs d LEFT JOIN web_watches w ON w.id = d.watch_id";
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Value> {
+        let ae: Option<String> = r.get(10)?;
+        let re: Option<String> = r.get(11)?;
+        let parse = |s: Option<String>| -> Value {
+            s.and_then(|x| serde_json::from_str::<Value>(&x).ok()).unwrap_or_else(|| json!([]))
+        };
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?,
+            "selector": r.get::<_, Option<String>>(1)?,
+            "watch_id": r.get::<_, i64>(2)?,
+            "url": r.get::<_, String>(3)?,
+            "ts": r.get::<_, String>(4)?,
+            "prev_sha": r.get::<_, Option<String>>(5)?,
+            "sha": r.get::<_, Option<String>>(6)?,
+            "title": r.get::<_, Option<String>>(7)?,
+            "added_lines": r.get::<_, i64>(8)?,
+            "removed_lines": r.get::<_, i64>(9)?,
+            "added_entities": parse(ae),
+            "removed_entities": parse(re),
+            "diff": r.get::<_, Option<String>>(12)?,
+            "alert_id": r.get::<_, Option<i64>>(13)?,
+        }))
+    };
+    if let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) {
+        let cond = if let Some(id) = parse_target(t) { id } else { -1 };
+        let sel = t.replace('\'', "''");
+        let q = format!("{sql} WHERE d.watch_id = {cond} OR w.selector = '{sel}' ORDER BY d.id DESC LIMIT {lim}");
+        let mut st = conn.prepare(&q)?;
+        let rows = st.query_map([], |r| map_row(r))?;
+        for x in rows {
+            out.push(x?);
+        }
+    } else {
+        let q = format!("{sql} ORDER BY d.id DESC LIMIT {lim}");
+        let mut st = conn.prepare(&q)?;
+        let rows = st.query_map([], |r| map_row(r))?;
+        for x in rows {
+            out.push(x?);
+        }
+    }
+    Ok(json!({ "db": web_db.display().to_string(), "count": out.len(), "diffs": out }))
+}
+
 /// Run one watch: execute the search, diff hits against seen URLs, append alerts.
 fn run_one(web_db: &Path, row: &WatchRow) -> Result<Value> {
     let started = Instant::now();
@@ -465,7 +702,7 @@ fn run_one(web_db: &Path, row: &WatchRow) -> Result<Value> {
             )?;
             Ok(json!({
                 "id": row.id, "selector": row.selector, "status": "error", "error": err,
-                "hits": 0, "new": 0, "tier_up": 0, "gone": 0, "alerts": [],
+                "hits": 0, "new": 0, "tier_up": 0, "gone": 0, "changed": 0, "alerts": [],
                 "elapsed_ms": elapsed_ms,
             }))
         }
@@ -486,6 +723,7 @@ fn run_one(web_db: &Path, row: &WatchRow) -> Result<Value> {
             let mut new_count = 0usize;
             let mut up_count = 0usize;
             let mut alerts_out: Vec<Value> = Vec::new();
+            let mut changed_count = 0usize;
             for h in &hits {
                 let url = h["canonical_url"]
                     .as_str()
@@ -549,6 +787,23 @@ fn run_one(web_db: &Path, row: &WatchRow) -> Result<Value> {
                         "tier": tier, "prev_tier": prev_tier, "engines": engines,
                     }));
                 }
+                // Watch 2.0: content snapshot diff for saved page text.
+                let doc: Option<(Option<String>, Option<String>, Option<String>)> = conn
+                    .query_row(
+                        "SELECT content_sha256, title, text FROM web_documents WHERE canonical_url = ?1 OR url = ?1 LIMIT 1",
+                        params![url],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                if let Some((_, dtitle, dtext)) = doc {
+                    let t = dtext.unwrap_or_default();
+                    let dt = dtitle.unwrap_or_default();
+                    let snap_title = if dt.trim().is_empty() { title.as_str() } else { dt.as_str() };
+                    if let Some(a) = record_snapshot(&conn, row.id, &url, snap_title, &t, &tier, &now, &engines)? {
+                        changed_count += 1;
+                        alerts_out.push(a);
+                    }
+                }
             }
             let gone = seen.keys().filter(|u| !present.contains(*u)).count();
             conn.execute(
@@ -558,7 +813,7 @@ fn run_one(web_db: &Path, row: &WatchRow) -> Result<Value> {
             Ok(json!({
                 "id": row.id, "selector": row.selector, "status": "ok",
                 "hits": hits.len(), "new": new_count, "tier_up": up_count, "gone": gone,
-                "alerts": alerts_out,
+                "changed": changed_count, "alerts": alerts_out,
                 "verified_strong": result["stats"]["verified_strong"],
                 "elapsed_ms": elapsed_ms,
             }))
@@ -694,6 +949,39 @@ mod tests {
         assert_eq!(rm["removed"], true);
         assert_eq!(list(&db).unwrap()["count"], 0);
 
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(db.with_extension("db-wal"));
+        let _ = std::fs::remove_file(db.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn snapshots_and_content_diffs() {
+        let (a, r, p) = diff_lines("alpha\nbeta\ngamma", "alpha\nbeta changed\ngamma\ndelta");
+        assert_eq!(a, 2);
+        assert_eq!(r, 1);
+        assert!(p.iter().any(|l| l.starts_with("+delta")));
+        assert!(p.iter().any(|l| l.starts_with("-beta")));
+
+        let db = temp_db("diff");
+        let opts = WatchOpts { interval_secs: 600, ..Default::default() };
+        let w = add(&db, "username:neo", &opts).unwrap();
+        let id = w["id"].as_i64().unwrap();
+        let conn = open_watch_db(&db, true).unwrap();
+        let first = record_snapshot(&conn, id, "https://example.org/u", "Profile", "contact: old@example.com\nstatus: single", "T1", "2026-01-01T00:00:00Z", "github").unwrap();
+        assert!(first.is_none(), "first sight records snapshot only");
+        let same = record_snapshot(&conn, id, "https://example.org/u", "Profile", "contact: old@example.com\nstatus: single", "T1", "2026-01-02T00:00:00Z", "github").unwrap();
+        assert!(same.is_none(), "unchanged text makes no diff");
+        let changed = record_snapshot(&conn, id, "https://example.org/u", "Profile", "contact: neo@example.org\nstatus: married\nphone: +79990000000", "T1", "2026-01-03T00:00:00Z", "github").unwrap().expect("changed");
+        assert_eq!(changed["kind"], "content_changed");
+        assert_eq!(changed["severity"], "high");
+        assert!(changed["added_entities"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().contains("neo@example.org")));
+        assert!(changed["removed_entities"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().contains("old@example.com")));
+        drop(conn);
+        let d = diffs(&db, Some("username:neo"), 10).unwrap();
+        assert_eq!(d["count"], 1);
+        assert_eq!(d["diffs"][0]["url"], "https://example.org/u");
+        assert_eq!(d["diffs"][0]["selector"], "username:neo");
+        assert_eq!(alerts(&db, true, 10).unwrap()["alerts"][0]["kind"], "content_changed");
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(db.with_extension("db-wal"));
         let _ = std::fs::remove_file(db.with_extension("db-shm"));

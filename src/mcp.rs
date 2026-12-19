@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use crate::store::Store;
 use crate::{
-    crawl, cross, extract, graphx, jobs, meta, misp, namefind, netpivot, netplan, netsearch, notify, photos, plugins, report, resolve, telegram, verify,
+    crawl, casefile, cross, extract, graphx, jobs, meta, misp, namefind, netpivot, netplan, netsearch, notify, photos, playbook, plugins, report, resolve, telegram, verify,
     watch, webindex, webwatch, wmn, hybrid, batch,
 };
 
@@ -430,6 +430,40 @@ pub fn tool_defs() -> Value {
                 "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 }
             }),
             json!(["selector"])
+        ),
+        tool(
+            "sablegrit_case",
+            "Case engine + evidence locker in web.db with a hash-chained custody folder. action=new creates a case (name, optional title/subject/basis/dir); ls/show list or inspect; add-doc snapshots a saved web.db document into the locker; add-file hashes a local file into the chain; note appends an investigator note; sync pulls saved web evidence for a selector; report renders Markdown with custody verification; export writes a .tar.gz bundle (refuses if the chain is broken). Read-only except new/add-*/note/sync/export.",
+            json!({
+                "action": { "type": "string", "enum": ["new", "ls", "show", "add-doc", "add-file", "note", "sync", "report", "export"], "default": "ls" },
+                "name": { "type": "string", "description": "Case name (slug a-z 0-9 _ -, max 40)" },
+                "title": { "type": "string" },
+                "subject": { "type": "string", "description": "Primary selector for the dossier section" },
+                "basis": { "type": "string", "description": "Legal basis (default consent)", "default": "consent" },
+                "dir": { "type": "string", "description": "Optional locker directory" },
+                "doc": { "type": "string", "description": "web.db document id or canonical URL for add-doc" },
+                "file": { "type": "string", "description": "Local file path for add-file" },
+                "source": { "type": "string" },
+                "note": { "type": "string" },
+                "text": { "type": "string", "description": "Note text for action=note" },
+                "selector": { "type": "string", "description": "Selector for action=sync" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 },
+                "out": { "type": "string", "description": "Output .tar.gz path for export" }
+            }),
+            json!(["action"])
+        ),
+        tool(
+            "sablegrit_playbook",
+            "Auto-pivot playbooks: declarative read-only chains of open-web search (saved to web.db), plugins, public Telegram archive, cross-resolution, identity graph analytics, markdown/HTML/PDF dossiers and case evidence sync. action=list shows builtins (local, quick, deep) plus JSON files from playbooks dirs; show returns one definition; run executes it for a selector, writes artifacts to an output directory and returns per-step results. Web/tgcrawl steps make passive public GET requests.",
+            json!({
+                "action": { "type": "string", "enum": ["list", "show", "run"], "default": "list" },
+                "name": { "type": "string", "description": "Playbook name (default quick for run)" },
+                "selector": { "type": "string", "description": "Selector/query to pivot on" },
+                "out": { "type": "string", "description": "Output directory for artifacts" },
+                "case": { "type": "string", "description": "Existing or new case name for case steps" },
+                "basis": { "type": "string", "description": "Legal basis for auto-created cases" }
+            }),
+            json!(["action"])
         ),
         tool(
             "sablegrit_webdb",
@@ -934,6 +968,81 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
             }
             let limit = arg_usize(args, "limit").unwrap_or(100);
             Ok(json_text(&cross::cross(store, &wdb, &sel, limit)?))
+        }
+        "sablegrit_case" => {
+            let wdb = webindex::default_path(store.path());
+            let action = arg_str(args, "action").unwrap_or("ls");
+            let name = arg_str(args, "name").unwrap_or("");
+            let limit = arg_usize(args, "limit").unwrap_or(100);
+            let need = || -> anyhow::Result<&str> {
+                if name.is_empty() {
+                    anyhow::bail!("name is required");
+                }
+                Ok(name)
+            };
+            let v = match action {
+                "new" => casefile::new(
+                    &wdb,
+                    name,
+                    arg_str(args, "title"),
+                    arg_str(args, "subject"),
+                    arg_str(args, "basis").unwrap_or("consent"),
+                    arg_str(args, "dir").map(Path::new),
+                )?,
+                "ls" => casefile::list(&wdb)?,
+                "show" => casefile::show(&wdb, need()?)?,
+                "add-doc" => {
+                    let doc = arg_str(args, "doc").or_else(|| arg_str(args, "selector")).unwrap_or("");
+                    casefile::add_doc(&wdb, need()?, doc, arg_str(args, "note"))?
+                }
+                "add-file" => {
+                    let file = arg_str(args, "file").ok_or_else(|| anyhow::anyhow!("file is required"))?;
+                    casefile::add_file(&wdb, need()?, Path::new(file), arg_str(args, "source"), arg_str(args, "note"))?
+                }
+                "note" => {
+                    let text = arg_str(args, "text").or_else(|| arg_str(args, "note")).unwrap_or("");
+                    casefile::add_note(&wdb, need()?, text)?
+                }
+                "sync" => {
+                    let sel = arg_str(args, "selector").or_else(|| arg_str(args, "doc")).unwrap_or("");
+                    casefile::sync(&wdb, need()?, sel, limit)?
+                }
+                "report" => {
+                    let n = need()?;
+                    let md = casefile::report_md(Some(store), &wdb, n)?;
+                    json!({ "name": n, "markdown": md })
+                }
+                "export" => casefile::export(Some(store), &wdb, need()?, arg_str(args, "out").map(Path::new))?,
+                other => return Err(anyhow::anyhow!("unknown case action `{other}`")),
+            };
+            Ok(json_text(&v))
+        }
+        "sablegrit_playbook" => {
+            let wdb = webindex::default_path(store.path());
+            let v = match arg_str(args, "action").unwrap_or("list") {
+                "show" => {
+                    let p = playbook::get(arg_str(args, "name").unwrap_or(""))?;
+                    serde_json::to_value(&p)?
+                }
+                "run" => {
+                    let name = arg_str(args, "name").unwrap_or("quick");
+                    let sel = arg_str(args, "selector").unwrap_or_default();
+                    if sel.trim().is_empty() {
+                        return Err(anyhow::anyhow!("selector is required"));
+                    }
+                    playbook::run(
+                        store,
+                        &wdb,
+                        name,
+                        sel,
+                        arg_str(args, "out").map(Path::new),
+                        arg_str(args, "case"),
+                        arg_str(args, "basis"),
+                    )?
+                }
+                _ => playbook::list(),
+            };
+            Ok(json_text(&v))
         }
         "sablegrit_webdb" => {
             let wdb = webindex::default_path(store.path());
