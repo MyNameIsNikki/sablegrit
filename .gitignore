@@ -12,3 +12,5 @@ uploads/
 Dockerfile.lock
 sablegrit-windows-*.exe
 sablegrit-linux-*
+
+pivot-*/
