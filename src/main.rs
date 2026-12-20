@@ -2,6 +2,9 @@ mod audit;
 mod batch;
 mod casefile;
 mod playbook;
+mod story;
+mod identity;
+mod llm;
 mod consent;
 mod crawl;
 mod engines;
@@ -511,6 +514,34 @@ enum Cmd {
         cmd: PlaybookCmd,
     },
 
+    /// Workspace health check: local index, FTS, web.db and custody chains.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Story engine: merged timeline, case comparison, periodic digest.
+    Story {
+        #[command(subcommand)]
+        cmd: StoryCmd,
+    },
+
+    /// Identity Merge 2.0: persisted confirm/reject/unsure link decisions.
+    #[command(alias = "merge")]
+    Identity {
+        #[command(subcommand)]
+        cmd: IdentityCmd,
+    },
+
+    /// Local opt-in LLM narrative of a dossier (requires SABLEGRIT_LLM_CMD).
+    Narrative {
+        selector: String,
+        #[arg(long, default_value_t = 12000)]
+        max_chars: usize,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Launch the local dashboard (loopback only).
     Serve {
         #[arg(long, default_value = "127.0.0.1")]
@@ -882,6 +913,12 @@ enum PluginCmd {
     Run { name: String, target: String },
     /// Run every plugin against a target (failures are reported, not fatal).
     All { target: String },
+    /// Validate a plugin JSON file, or every discovered plugin file.
+    Check {
+        file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1028,6 +1065,78 @@ enum PlaybookCmd {
         case: Option<String>,
         #[arg(long)]
         basis: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate a playbook JSON file, or every discovered playbook.
+    Check {
+        file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum StoryCmd {
+    /// Merged chronological timeline for a case or selector.
+    Timeline {
+        target: String,
+        #[arg(long, default_value_t = 500)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare two cases: added / removed / changed items.
+    Compare {
+        a: String,
+        b: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Digest of alerts, watch diffs and case activity in the last N hours.
+    Digest {
+        #[arg(long, default_value_t = 24)]
+        hours: u32,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+        /// Render the digest as Markdown.
+        #[arg(long)]
+        md: bool,
+        /// Deliver the digest through configured alert channels.
+        #[arg(long)]
+        deliver: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum IdentityCmd {
+    /// Record confirm/reject/unsure for a link between two selectors.
+    Set {
+        subject: String,
+        target: String,
+        #[arg(long, default_value = "confirm")]
+        decision: String,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        actor: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List stored decisions (optionally for one selector).
+    Ls {
+        selector: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a decision (by pair) or all decisions for a selector.
+    Rm {
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long)]
+        target: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1479,7 +1588,9 @@ fn real_main() -> Result<()> {
             let body = if html {
                 report::html_with(&store, &selector, Some(&wdb))?
             } else {
-                report::dossier_with(&store, &selector, Some(&wdb))?
+                let mut md = report::dossier_with(&store, &selector, Some(&wdb))?;
+                md.push_str(&identity::decisions_md(&wdb, &selector));
+                md
             };
             match out {
                 Some(p) => {
@@ -1549,10 +1660,12 @@ fn real_main() -> Result<()> {
             }
             if json {
                 let mut v = graphx::as_json(&res, &a);
+                let wdb = webindex::default_path(&cli.db);
                 v["legal_basis"] = json!(consent::label(basis.as_ref()));
                 if let Some((p, k)) = &exported {
                     v["exported"] = json!({"path": p, "format": k});
                 }
+                identity::apply_graph(&wdb, &mut v);
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 println!(
@@ -1821,6 +1934,17 @@ fn real_main() -> Result<()> {
                     let v = serde_json::to_value(&p)?;
                     if json { println!("{}", serde_json::to_string_pretty(&v)?); } else { println!("{}", serde_json::to_string_pretty(&v)?); }
                 }
+                PlaybookCmd::Check { file, json } => {
+                    let v = playbook::check(file.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[{}] playbooks: {} · invalid {}", if v["ok"].as_bool().unwrap_or(false) { "+" } else { "!" }, v["count"], v["invalid"]);
+                        for p in v["playbooks"].as_array().into_iter().flatten() {
+                            println!("  [{}] {} {} steps={}{}", if p["valid"] == true { "+" } else { "!" }, p["name"].as_str().unwrap_or(p["file"].as_str().unwrap_or("?")), p["source"].as_str().unwrap_or(""), p["steps"], p["error"].as_str().map(|e| format!(" — {e}")).unwrap_or_default());
+                        }
+                    }
+                }
                 PlaybookCmd::Run { name, selector, out, case, basis, json } => {
                     let v = playbook::run(&store, &wdb, &name, &selector, out.as_deref(), case.as_deref(), basis.as_deref())?;
                     if json {
@@ -1832,6 +1956,122 @@ fn real_main() -> Result<()> {
                         }
                     }
                 }
+            }
+        }
+
+        Cmd::Doctor { json } => {
+            let wdb = webindex::default_path(&cli.db);
+            let v = story::doctor(&store, &wdb)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!(
+                    "[{}] doctor: {} checks · db {} · web.db {}",
+                    if v["ok"].as_bool().unwrap_or(false) { "+" } else { "!" },
+                    v["checks"].as_array().map(|a| a.len()).unwrap_or(0),
+                    cli.db.display(),
+                    wdb.display()
+                );
+                for c in v["checks"].as_array().into_iter().flatten() {
+                    println!("  [{}] {}", if c["ok"].as_bool().unwrap_or(false) { "+" } else { "!" }, c["check"].as_str().unwrap_or(""));
+                }
+            }
+        }
+
+        Cmd::Story { cmd } => {
+            let wdb = webindex::default_path(&cli.db);
+            match cmd {
+                StoryCmd::Timeline { target, limit, json } => {
+                    let v = story::timeline(Some(&store), &wdb, &target, limit)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[=] timeline {} · {} событий", target, v["count"]);
+                        for e in v["events"].as_array().into_iter().flatten() {
+                            println!("  {}  [{}] {}", e["ts"].as_str().unwrap_or("—"), e["kind"].as_str().unwrap_or(""), e["title"].as_str().unwrap_or(""));
+                        }
+                    }
+                }
+                StoryCmd::Compare { a, b, json } => {
+                    let v = story::compare(&wdb, &a, &b)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        let s = &v["summary"];
+                        println!("[=] {} vs {}: +{} / -{} / ~{} · общих {}", a, b, s["added"], s["removed"], s["changed"], s["common"]);
+                    }
+                }
+                StoryCmd::Digest { hours, limit, json, md, deliver } => {
+                    if deliver {
+                        let r = notify::send_digest(&wdb, hours, limit)?;
+                        if json {
+                            println!("{}", serde_json::to_string_pretty(&r)?);
+                        } else {
+                            let dl = &r["delivery"];
+                            if dl["configured"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
+                                println!("{}", r["markdown"].as_str().unwrap_or(""));
+                                println!("[=] каналы доставки не настроены");
+                            } else {
+                                println!("[=] digest отправлен: ok {} · ошибок {}", dl["sent"], dl["failed"]);
+                            }
+                        }
+                        return Ok(());
+                    }
+                    let v = story::digest(&wdb, hours, limit)?;
+                    if md {
+                        print!("{}", story::digest_md(&v));
+                    } else if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        let c = &v["counts"];
+                        println!("[=] digest {hours}ч: алертов {} (high {}) · диффов {} · кейсов {}", c["alerts"], c["high"], c["diffs"], c["cases"]);
+                    }
+                }
+            }
+        }
+
+        Cmd::Identity { cmd } => {
+            let wdb = webindex::default_path(&cli.db);
+            match cmd {
+                IdentityCmd::Set { subject, target, decision, note, actor, json } => {
+                    let v = identity::set(&wdb, &subject, &target, &decision, note.as_deref(), actor.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[+] {} ↔ {}: {}", subject, target, decision);
+                    }
+                }
+                IdentityCmd::Ls { selector, json } => {
+                    let v = identity::list(&wdb, selector.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        for d in v["decisions"].as_array().into_iter().flatten() {
+                            println!("  #{} {} ↔ {} · {}{}", d["id"], d["subject"].as_str().unwrap_or(""), d["target"].as_str().unwrap_or(""), d["decision"].as_str().unwrap_or(""), d["note"].as_str().filter(|s| !s.is_empty()).map(|s| format!(" — {s}")).unwrap_or_default());
+                        }
+                        if v["count"] == 0 {
+                            println!("[=] решений пока нет");
+                        }
+                    }
+                }
+                IdentityCmd::Rm { subject, target, json } => {
+                    let v = identity::clear(&wdb, subject.as_deref(), target.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[=] удалено решений: {}", v["removed"]);
+                    }
+                }
+            }
+        }
+
+        Cmd::Narrative { selector, max_chars, json } => {
+            let wdb = webindex::default_path(&cli.db);
+            let v = llm::narrative(&store, &wdb, &selector, max_chars)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!("{}", v["narrative"].as_str().unwrap_or(""));
             }
         }
 
@@ -2637,6 +2877,17 @@ fn real_main() -> Result<()> {
                     out.push(plugins::run(name, &target)?);
                 }
                 println!("{}", serde_json::to_string_pretty(&out)?);
+            }
+            PluginCmd::Check { file, json } => {
+                let v = plugins::check(file.as_deref())?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                } else {
+                    println!("[{}] plugins: {} · invalid {}", if v["ok"].as_bool().unwrap_or(false) { "+" } else { "!" }, v["count"], v["invalid"]);
+                    for p in v["plugins"].as_array().into_iter().flatten() {
+                        println!("  [{}] {} {}{}", if p["valid"] == true { "+" } else { "!" }, p["name"].as_str().unwrap_or(p["file"].as_str().unwrap_or("?")), p["source"].as_str().unwrap_or(""), p["error"].as_str().map(|e| format!(" — {e}")).unwrap_or_default());
+                    }
+                }
             }
         },
 

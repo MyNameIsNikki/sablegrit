@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use crate::store::Store;
 use crate::{
-    crawl, casefile, cross, extract, graphx, jobs, meta, misp, namefind, netpivot, netplan, netsearch, notify, photos, playbook, plugins, report, resolve, telegram, verify,
+    crawl, casefile, cross, extract, face, graphx, identity, jobs, llm, meta, misp, namefind, netpivot, netplan, netsearch, notify, photos, playbook, plugins, report, resolve, story, telegram, verify,
     watch, webindex, webwatch, wmn, hybrid, batch,
 };
 
@@ -464,6 +464,60 @@ pub fn tool_defs() -> Value {
                 "basis": { "type": "string", "description": "Legal basis for auto-created cases" }
             }),
             json!(["action"])
+        ),
+        tool(
+            "sablegrit_story",
+            "Story engine over local data: action=timeline merges case items, custody-chain events, cross-resolution web timeline and watch diffs for a case name or selector; compare diffs two cases (added/removed/changed items); digest summarizes unacknowledged alerts, content diffs and case activity for the last N hours. Read-only, no network.",
+            json!({
+                "action": { "type": "string", "enum": ["timeline", "compare", "digest"], "default": "timeline" },
+                "target": { "type": "string", "description": "Case name/id or selector for timeline" },
+                "selector": { "type": "string", "description": "Alias of target" },
+                "a": { "type": "string", "description": "First case for compare" },
+                "b": { "type": "string", "description": "Second case for compare" },
+                "hours": { "type": "integer", "minimum": 1, "maximum": 720, "default": 24 },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 200 }
+            }),
+            json!(["action"])
+        ),
+        tool(
+            "sablegrit_identity",
+            "Identity Merge 2.0: persisted analyst decisions about links between two selectors in web.db. action=set records confirm/reject/unsure with optional note and actor; ls lists decisions (optionally for one selector); rm removes a decision or all decisions for a selector. Applied to graphs (rejected edges dropped, confirmed/unsure marked), dossiers and reports.",
+            json!({
+                "action": { "type": "string", "enum": ["set", "ls", "rm"], "default": "ls" },
+                "subject": { "type": "string", "description": "First selector for set/rm" },
+                "target": { "type": "string", "description": "Second selector for set/rm" },
+                "selector": { "type": "string", "description": "Filter for ls" },
+                "decision": { "type": "string", "enum": ["confirm", "reject", "unsure"], "default": "confirm" },
+                "note": { "type": "string" },
+                "actor": { "type": "string" }
+            }),
+            json!(["action"])
+        ),
+        tool(
+            "sablegrit_narrative",
+            "Local opt-in LLM narrative: sends a locally built dossier evidence pack to the command configured in SABLEGRIT_LLM_CMD on stdin and returns its stdout. Nothing is sent by Sablegrit itself; disabled unless the env variable is set. Verify every claim against the dossier.",
+            json!({
+                "selector": { "type": "string" },
+                "max_chars": { "type": "integer", "minimum": 1000, "maximum": 60000, "default": 12000 }
+            }),
+            json!(["selector"])
+        ),
+        tool(
+            "sablegrit_doctor",
+            "Workspace health check: local SQLite integrity, records_fts integrity check, web.db stats and integrity, and every case custody chain. Read-only.",
+            json!({}),
+            json!([])
+        ),
+        tool(
+            "sablegrit_face_cluster",
+            "Cluster local images by appearance descriptor similarity (dHash/DCT perceptual descriptor, no network, no model required). Returns clusters with at least min_size files; appearance pre-filter only, not face recognition — confirm every cluster visually.",
+            json!({
+                "dir": { "type": "string", "description": "Local folder to scan" },
+                "threshold": { "type": "number", "minimum": 0.1, "maximum": 1.0, "default": 0.9 },
+                "min_size": { "type": "integer", "minimum": 1, "maximum": 100, "default": 2 },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 }
+            }),
+            json!(["dir"])
         ),
         tool(
             "sablegrit_webdb",
@@ -1043,6 +1097,73 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
                 _ => playbook::list(),
             };
             Ok(json_text(&v))
+        }
+        "sablegrit_story" => {
+            let wdb = webindex::default_path(store.path());
+            let limit = arg_usize(args, "limit").unwrap_or(200);
+            let v = match arg_str(args, "action").unwrap_or("timeline") {
+                "compare" => story::compare(
+                    &wdb,
+                    arg_str(args, "a").unwrap_or(""),
+                    arg_str(args, "b").unwrap_or(""),
+                )?,
+                "digest" => {
+                    let hours = arg_usize(args, "hours").unwrap_or(24) as u32;
+                    story::digest(&wdb, hours, limit)?
+                }
+                _ => {
+                    let target = arg_str(args, "target")
+                        .or_else(|| arg_str(args, "selector"))
+                        .unwrap_or("");
+                    story::timeline(Some(store), &wdb, target, limit)?
+                }
+            };
+            Ok(json_text(&v))
+        }
+        "sablegrit_identity" => {
+            let wdb = webindex::default_path(store.path());
+            let v = match arg_str(args, "action").unwrap_or("ls") {
+                "set" | "add" => identity::set(
+                    &wdb,
+                    arg_str(args, "subject").unwrap_or(""),
+                    arg_str(args, "target").unwrap_or(""),
+                    arg_str(args, "decision").unwrap_or("confirm"),
+                    arg_str(args, "note"),
+                    arg_str(args, "actor"),
+                )?,
+                "rm" | "clear" | "delete" => {
+                    let subject = arg_str(args, "subject").or_else(|| arg_str(args, "selector"));
+                    identity::clear(&wdb, subject, arg_str(args, "target"))?
+                }
+                _ => identity::list(&wdb, arg_str(args, "selector").or_else(|| arg_str(args, "subject")))?,
+            };
+            Ok(json_text(&v))
+        }
+        "sablegrit_narrative" => {
+            let sel = arg_str(args, "selector").unwrap_or_default();
+            if sel.trim().is_empty() {
+                return Err(anyhow::anyhow!("selector is required"));
+            }
+            let wdb = webindex::default_path(store.path());
+            let max = arg_usize(args, "max_chars").unwrap_or(12000);
+            Ok(json_text(&llm::narrative(store, &wdb, sel, max)?))
+        }
+        "sablegrit_doctor" => {
+            let wdb = webindex::default_path(store.path());
+            Ok(json_text(&story::doctor(store, &wdb)?))
+        }
+        "sablegrit_face_cluster" => {
+            let dir = arg_str(args, "dir").unwrap_or("");
+            if dir.trim().is_empty() {
+                return Err(anyhow::anyhow!("dir is required"));
+            }
+            let threshold = args
+                .get("threshold")
+                .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .unwrap_or(0.9) as f32;
+            let min_size = arg_usize(args, "min_size").unwrap_or(2);
+            let limit = arg_usize(args, "limit").unwrap_or(100);
+            Ok(json_text(&face::cluster(Path::new(dir), threshold, min_size, limit)))
         }
         "sablegrit_webdb" => {
             let wdb = webindex::default_path(store.path());

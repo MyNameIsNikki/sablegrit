@@ -1,0 +1,23 @@
+# Sablegrit local stack: MCP server on stdio + periodic web-watch/jobs daemon.
+#   docker compose run --rm -i -v sablegrit-data:/data mcp
+#   docker compose up -d watchd
+services:
+  mcp:
+    image: ghcr.io/mynameisnikki/sablegrit:0.8.0
+    stdin_open: true
+    tty: false
+    volumes:
+      - sablegrit-data:/data
+    command: ["mcp", "--db", "/data/sablegrit.db"]
+    restart: "no"
+  watchd:
+    image: ghcr.io/mynameisnikki/sablegrit:0.8.0
+    volumes:
+      - sablegrit-data:/data
+    command: ["watchd", "--db", "/data/sablegrit.db", "--interval", "300"]
+    env_file:
+      - path: .env
+        required: false
+    restart: unless-stopped
+volumes:
+  sablegrit-data:

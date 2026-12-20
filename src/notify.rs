@@ -112,7 +112,7 @@ fn send_webhook(url: &str, alert: &Value) -> Result<()> {
     let resp = client
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header(reqwest::header::USER_AGENT, "Sablegrit/0.7 alert-webhook")
+        .header(reqwest::header::USER_AGENT, "Sablegrit/0.8 alert-webhook")
         .body(body)
         .send()?;
     if !resp.status().is_success() {
@@ -184,6 +184,63 @@ fn send_exec(cmd: &str, alert: &Value) -> Result<()> {
 /// Deliver unacknowledged alerts that have not been sent on every configured
 /// channel. Failed sends stay queued and are retried up to 5 attempts
 /// (`retry=true` re-arms failed alerts immediately).
+/// Send one custom alert payload through every configured channel (used for
+/// periodic digests). Nothing is sent when no channel is configured.
+pub fn send_alert(alert: &Value) -> Result<Value> {
+    let channels = channels();
+    let mut results = Vec::new();
+    let mut sent = 0usize;
+    let mut failed = 0usize;
+    for ch in &channels {
+        let res = match *ch {
+            "webhook" => send_webhook(&env("SABLEGRIT_WEBHOOK_URL").unwrap(), alert),
+            "telegram" => send_telegram(
+                &env("SABLEGRIT_TG_BOT_TOKEN").unwrap(),
+                &env("SABLEGRIT_TG_CHAT_ID").unwrap(),
+                alert,
+            ),
+            "exec" => send_exec(&env("SABLEGRIT_ALERT_EXEC").unwrap(), alert),
+            other => Err(anyhow::anyhow!("unknown channel {other}")),
+        };
+        match res {
+            Ok(()) => {
+                sent += 1;
+                results.push(json!({"channel": ch, "ok": true}));
+            }
+            Err(e) => {
+                failed += 1;
+                results.push(json!({"channel": ch, "ok": false, "error": format!("{e:#}")}));
+            }
+        }
+    }
+    Ok(json!({
+        "configured": channels,
+        "sent": sent,
+        "failed": failed,
+        "results": results,
+        "note": if channels.is_empty() { "no delivery channels configured" } else { "custom alert sent" },
+    }))
+}
+
+/// Build the periodic digest and deliver it through configured channels.
+pub fn send_digest(web_db: &Path, hours: u32, limit: usize) -> Result<Value> {
+    let d = crate::story::digest(web_db, hours, limit)?;
+    let md = crate::story::digest_md(&d);
+    let c = &d["counts"];
+    let alert = json!({
+        "selector": "digest",
+        "kind": "digest",
+        "severity": if c["high"].as_u64().unwrap_or(0) > 0 { "high" } else { "info" },
+        "title": format!("Sablegrit digest {}h: {} alerts, {} diffs, {} cases", d["hours"], c["alerts"], c["diffs"], c["cases"]),
+        "url": "",
+        "tier": "",
+        "markdown": md,
+        "digest": d,
+    });
+    let delivery = send_alert(&alert)?;
+    Ok(json!({"digest": d, "markdown": md, "delivery": delivery}))
+}
+
 pub fn deliver_pending(web_db: &Path, limit: usize, retry: bool) -> Result<Value> {
     let channels = channels();
     if channels.is_empty() {

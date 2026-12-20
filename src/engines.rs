@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const UA: &str = "Sablegrit/0.7 (local OSINT research; passive read-only; no-exec)";
+const UA: &str = "Sablegrit/0.8 (local OSINT research; passive read-only; no-exec)";
 const IMG_EXT: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 
 /// 64-bit average hash: 8x8 grayscale, one bit per pixel above the mean.

@@ -1,7 +1,7 @@
 # MCP: using Sablegrit from an agent
 
 Sablegrit is an MCP server over stdio (and `POST /mcp` on the dashboard).
-Transport: `2025-06-18`. Tools: 31. Resources: 4 + 5 templates. Prompts: 3.
+Transport: `2025-06-18`. Tools: 36. Resources: 4 + 5 templates. Prompts: 3.
 
 ## Claude Desktop / Claude Code
 
@@ -45,7 +45,7 @@ shape as Claude Desktop.
 
 | Surface | Names |
 |---|---|
-| Tools | `sablegrit_stats`, `sablegrit_search`, `sablegrit_lookup`, `sablegrit_resolve`, `sablegrit_verify`, `sablegrit_dossier`, `sablegrit_name`, `sablegrit_web`, `sablegrit_wmn`, `sablegrit_telegram`, `sablegrit_meta`, `sablegrit_crawl`, `sablegrit_wayback`, `sablegrit_plugin`, `sablegrit_watch_list`, `sablegrit_alerts`, `sablegrit_hybrid`, `sablegrit_investigate`, `sablegrit_graph`, `sablegrit_extract`, `sablegrit_photos`, `sablegrit_batch`, `sablegrit_webwatch`, `sablegrit_webdb`, `sablegrit_tgcrawl`, `sablegrit_jobs`, `sablegrit_notify`, `sablegrit_recon`, `sablegrit_cross`, `sablegrit_case`, `sablegrit_playbook` |
+| Tools | `sablegrit_stats`, `sablegrit_search`, `sablegrit_lookup`, `sablegrit_resolve`, `sablegrit_verify`, `sablegrit_dossier`, `sablegrit_name`, `sablegrit_web`, `sablegrit_wmn`, `sablegrit_telegram`, `sablegrit_meta`, `sablegrit_crawl`, `sablegrit_wayback`, `sablegrit_plugin`, `sablegrit_watch_list`, `sablegrit_alerts`, `sablegrit_hybrid`, `sablegrit_investigate`, `sablegrit_graph`, `sablegrit_extract`, `sablegrit_photos`, `sablegrit_batch`, `sablegrit_webwatch`, `sablegrit_webdb`, `sablegrit_tgcrawl`, `sablegrit_jobs`, `sablegrit_notify`, `sablegrit_recon`, `sablegrit_cross`, `sablegrit_case`, `sablegrit_playbook`, `sablegrit_story`, `sablegrit_identity`, `sablegrit_narrative`, `sablegrit_doctor`, `sablegrit_face_cluster` |
 | Resources | `sablegrit://stats`, `/sources`, `/watchlist`, `/alerts` |
 | Templates | `sablegrit://dossier/{selector}`, `/graph/`, `/verify/`, `/stix/`, `/misp/` |
 | Prompts | `contradiction_review`, `dossier_sanity`, `identity_hypothesis` |
@@ -156,6 +156,8 @@ saved web-db evidence for the selector, and builds a local identity-resolution
 graph with analytics. T0/T1 results are confirmed; verify T2/T3 manually.
 
 `sablegrit_case` (`action` = `new|ls|show|add-doc|add-file|note|sync|report|export`, `name`, optional `title`, `subject`, `basis`, `dir`, `doc`, `file`, `source`, `note`, `text`, `selector`, `limit`, `out`) manages cases in `web.db` and their hash-chained evidence folder: `new` creates the case and custody chain, `add-doc` snapshots a saved web.db document into the locker, `add-file` hashes a local file into the chain, `note` appends an investigator note, `sync` pulls saved web evidence for a selector, `report` returns Markdown with custody verification and the subject dossier, and `export` writes a `.tar.gz` bundle (refusing if the chain fails). `sablegrit_playbook` (`action` = `list|show|run`, `name`, `selector`, optional `out`, `case`, `basis`) runs declarative playbooks (builtins `local`, `quick`, `deep` plus JSON files from `SABLEGRIT_PLAYBOOKS_DIR`, `./playbooks`, `%APPDATA%/sablegrit/playbooks`): steps `web`, `plugin`, `tgcrawl`, `cross`, `graph`, `dossier`, `case`, with `{selector}`, `{kind}`, `{value}`, `{name}`, `{out}`, `{case}` templates; artifacts land in the output dir (`graph.json`, `dossier.*`, `playbook-result.json`). Watch 2.0: web-watch runs store page-text snapshots and record line/entity diffs in `web_watch_diffs` with `content_changed` alerts; `sablegrit_webwatch` and `/api/webwatch?action=diffs` list them. The `playbook` job kind runs playbooks through the queue.
+
+`sablegrit_story` (`action` = `timeline|compare|digest`, `target` or `selector`, `a`, `b`, `hours`, `limit`) merges cross-resolve events, local sources, watch diffs, case items and custody chain steps into a chronological timeline, compares two cases (added/removed/changed items + custody check) or builds an unacknowledged-alert/diff/case digest. `sablegrit_identity` (`action` = `set|ls|rm`, `subject`, `target`, `decision` = `confirm|reject|unsure`, optional `note`, `actor`, `selector`) records analyst merge decisions; rejected edges are dropped from graph output and dossiers. `sablegrit_narrative` (`selector`, optional `max_chars`) runs only an explicitly configured local command (`SABLEGRIT_LLM_CMD`) over the evidence dossier and returns its narrative — nothing leaves the machine. `sablegrit_doctor` checks local/web.db integrity, FTS and every case custody chain. `sablegrit_face_cluster` clusters local images by appearance descriptor similarity (`dir`, `threshold`, `min_size`, `limit`). Digest delivery is also available via `/api/story?action=digest&deliver=1` and `story digest --deliver`.
 
 `sablegrit_cross` (`selector`, optional `limit` 1-500 default 100) cross-resolves
 one selector between the local index and `web.db`: `confirmed` T1 exact

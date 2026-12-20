@@ -193,6 +193,50 @@ pub fn all() -> Vec<Playbook> {
     out
 }
 
+/// Validate one playbook file or all discovered playbooks.
+pub fn check(file: Option<&Path>) -> Result<Value> {
+    let mut items: Vec<Value> = Vec::new();
+    let mut all_ok = true;
+    if let Some(p) = file {
+        match std::fs::read_to_string(p)
+            .map_err(anyhow::Error::from)
+            .and_then(|t| serde_json::from_str::<Value>(&t).map_err(anyhow::Error::from))
+            .and_then(|v| parse_playbook(&v, &p.display().to_string()))
+        {
+            Ok(pb) => items.push(json!({"file": p.display().to_string(), "name": pb.name, "steps": pb.steps.len(), "valid": true})),
+            Err(e) => {
+                all_ok = false;
+                items.push(json!({"file": p.display().to_string(), "valid": false, "error": format!("{e:#}")}));
+            }
+        }
+    } else {
+        for pb in builtins() {
+            items.push(json!({"name": pb.name, "source": pb.source, "steps": pb.steps.len(), "valid": true}));
+        }
+        for dir in playbook_dirs() {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.filter_map(|e| e.ok()) {
+                let p = e.path();
+                if p.extension().and_then(|x| x.to_str()) != Some("json") {
+                    continue;
+                }
+                let res = std::fs::read_to_string(&p)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|t| serde_json::from_str::<Value>(&t).map_err(anyhow::Error::from))
+                    .and_then(|v| parse_playbook(&v, &p.display().to_string()));
+                match res {
+                    Ok(pb) => items.push(json!({"file": p.display().to_string(), "name": pb.name, "source": "file", "steps": pb.steps.len(), "valid": true})),
+                    Err(err) => {
+                        all_ok = false;
+                        items.push(json!({"file": p.display().to_string(), "source": "file", "valid": false, "error": format!("{err:#}")}));
+                    }
+                }
+            }
+        }
+    }
+    Ok(json!({"ok": all_ok, "count": items.len(), "invalid": items.iter().filter(|i| i["valid"] == false).count(), "playbooks": items}))
+}
+
 pub fn list() -> Value {
     let items: Vec<Value> = all()
         .iter()

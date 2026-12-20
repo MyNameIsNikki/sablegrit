@@ -209,7 +209,8 @@ pub fn ingest_path_ocr(store: &mut Store, path: &Path, source: &str, ocr: bool) 
         "db" | "sqlite" | "sqlite3" => ingest_sqlite(store, path, source),
         "pdf" | "zip" | "docx" | "xlsx" | "pptx" | "odt" | "ods" | "tar" | "gz" | "tgz"
         | "html" | "htm" | "xhtml" | "rtf" | "json" | "jsonl" | "ndjson" | "xml"
-        | "md" | "log" | "sql" | "eml" => ingest_document(store, path, source, ocr),
+        | "md" | "log" | "sql" | "eml" | "mbox" | "vcf" | "vcard"
+        | "txt" => ingest_document(store, path, source, ocr),
         e if crate::extract::is_image_ext(e) => ingest_document(store, path, source, ocr),
         _ => ingest_txt(store, path, source),
     }
@@ -244,6 +245,28 @@ fn ingest_document(store: &mut Store, path: &Path, source: &str, ocr: bool) -> R
             phone: phones.first().map(|x| x.2.clone()),
             ..Default::default()
         };
+        let upper = stored.trim().to_ascii_uppercase();
+        for (prefix, field) in [
+            ("FN:", "name"),
+            ("N:", "name"),
+            ("EMAIL", "email"),
+            ("TEL", "phone"),
+            ("NICKNAME", "username"),
+        ] {
+            if upper.starts_with(prefix) {
+                let val = stored
+                    .split_once(':')
+                    .map(|(_, v)| v)
+                    .unwrap_or("")
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !val.is_empty() {
+                    set_field(&mut r, field, val);
+                }
+            }
+        }
         // extract hashes / usernames from obvious key=value or key: value pairs
         for piece in stored.split_whitespace() {
             if let Some((k, v)) = piece.split_once('=') {

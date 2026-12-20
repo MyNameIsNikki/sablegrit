@@ -8,9 +8,10 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::net::ToSocketAddrs;
+use std::path::Path;
 use std::time::Duration;
 
-const UA: &str = "Sablegrit/0.7 (local OSINT research; passive read-only; no-exec)";
+const UA: &str = "Sablegrit/0.8 (local OSINT research; passive read-only; no-exec)";
 
 pub trait Plugin {
     fn name(&self) -> &'static str;
@@ -205,6 +206,50 @@ fn run_file_plugin(p: &FilePlugin, target: &str) -> Result<Value> {
         result["text"] = json!(truncated.chars().take(4000).collect::<String>());
     }
     Ok(result)
+}
+
+/// Validate one declarative plugin file, or every plugin file in configured dirs.
+pub fn check(file: Option<&Path>) -> Result<Value> {
+    let mut items: Vec<Value> = Vec::new();
+    let mut all_ok = true;
+    if let Some(p) = file {
+        match std::fs::read_to_string(p)
+            .map_err(anyhow::Error::from)
+            .and_then(|t| serde_json::from_str::<Value>(&t).map_err(anyhow::Error::from))
+            .and_then(|v| parse_file_plugin(&v, &p.display().to_string()))
+        {
+            Ok(fp) => items.push(json!({"file": p.display().to_string(), "name": fp.name, "valid": true})),
+            Err(e) => {
+                all_ok = false;
+                items.push(json!({"file": p.display().to_string(), "valid": false, "error": format!("{e:#}")}));
+            }
+        }
+    } else {
+        for b in registry() {
+            items.push(json!({"name": b.name(), "source": "builtin", "valid": true, "key": b.key()}));
+        }
+        for dir in plugin_dirs() {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.filter_map(|e| e.ok()) {
+                let p = e.path();
+                if p.extension().and_then(|x| x.to_str()) != Some("json") {
+                    continue;
+                }
+                let res = std::fs::read_to_string(&p)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|t| serde_json::from_str::<Value>(&t).map_err(anyhow::Error::from))
+                    .and_then(|v| parse_file_plugin(&v, &p.display().to_string()));
+                match res {
+                    Ok(fp) => items.push(json!({"file": p.display().to_string(), "name": fp.name, "source": "file", "valid": true})),
+                    Err(err) => {
+                        all_ok = false;
+                        items.push(json!({"file": p.display().to_string(), "source": "file", "valid": false, "error": format!("{err:#}")}));
+                    }
+                }
+            }
+        }
+    }
+    Ok(json!({"ok": all_ok, "count": items.len(), "invalid": items.iter().filter(|i| i["valid"] == false).count(), "plugins": items}))
 }
 
 pub fn list() -> Value {

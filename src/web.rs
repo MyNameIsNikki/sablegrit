@@ -23,7 +23,7 @@ use crate::crawl::{self, CrawlConfig};
 use crate::{graphx, hybrid, jobs, netpivot, notify};
 use crate::models::Kind;
 use crate::store::Store;
-use crate::{audit, casefile, connectors, consent, cross, engines, evidence, face, ingest, mcp, meta, misp, namefind, netplan, netsearch, pdf, playbook, plugins, report, resolve, telegram, verify, watch, webindex, webwatch, wmn};
+use crate::{audit, casefile, connectors, consent, cross, engines, evidence, face, identity, ingest, llm, mcp, meta, misp, namefind, netplan, netsearch, pdf, playbook, plugins, report, resolve, story, telegram, verify, watch, webindex, webwatch, wmn};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -214,6 +214,10 @@ pub fn run(store: Store, db_path: PathBuf, host: String, port: u16) -> Result<()
         .route("/api/cross", get(cross_get))
         .route("/api/case", get(case_get))
         .route("/api/playbook", get(playbook_get))
+    .route("/api/story", get(story_get))
+    .route("/api/identity", get(identity_get))
+    .route("/api/narrative", get(narrative_get))
+    .route("/api/doctor", get(doctor_get))
         .route("/api/hybrid", get(hybrid_get))
         .route("/api/investigate", get(investigate_get))
         .route("/api/graph", get(graph_get))
@@ -701,6 +705,7 @@ async fn graph_get(State(state): State<AppState>, Query(q): Query<GraphQ>) -> Ap
         let res = resolve::resolve(&store, &sel, hops)?;
         let a = graphx::analyze(&res);
         let mut out = graphx::as_json(&res, &a);
+        identity::apply_graph(&webindex::default_path(&state.db_path), &mut out);
         if let Some(o) = out.as_object_mut() {
             o.insert("selector".into(), json!(sel));
             let ex = match fmt.as_str() {
@@ -1014,6 +1019,167 @@ async fn playbook_get(State(state): State<AppState>, Query(q): Query<PlaybookQ>)
         }
         _ => Ok(Json(playbook::list())),
     }
+}
+
+#[derive(Deserialize, Default)]
+struct StoryQ {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default, alias = "selector")]
+    sel: Option<String>,
+    #[serde(default)]
+    a: Option<String>,
+    #[serde(default)]
+    b: Option<String>,
+    #[serde(default)]
+    hours: Option<u32>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    md: Option<u8>,
+    #[serde(default)]
+    deliver: Option<u8>,
+}
+
+async fn story_get(State(state): State<AppState>, Query(q): Query<StoryQ>) -> ApiResult {
+    let wdb = webindex::default_path(&state.db_path);
+    let action = q.action.clone().unwrap_or_else(|| "timeline".into());
+    let limit = q.limit.unwrap_or(200);
+    match action.as_str() {
+        "compare" => {
+            let a = q.a.clone().unwrap_or_default();
+            let b = q.b.clone().unwrap_or_default();
+            if a.trim().is_empty() || b.trim().is_empty() {
+                return Err(ApiError::bad("a and b are required"));
+            }
+            let v = tokio::task::spawn_blocking(move || story::compare(&wdb, &a, &b))
+                .await
+                .map_err(|e| ApiError::bad(format!("task: {e}")))?
+                .map_err(ApiError::from)?;
+            Ok(Json(v))
+        }
+        "digest" => {
+            let hours = q.hours.unwrap_or(24);
+            let md = q.md.unwrap_or(0) != 0;
+            if q.deliver.unwrap_or(0) != 0 {
+                let wdb2 = wdb.clone();
+                let res = tokio::task::spawn_blocking(move || notify::send_digest(&wdb2, hours, limit))
+                    .await
+                    .map_err(|e| ApiError::bad(format!("task: {e}")))?;
+                return match res {
+                    Ok(v) => Ok(Json(v)),
+                    Err(e) => Err(ApiError::bad(format!("{e:#}"))),
+                };
+            }
+            let v = tokio::task::spawn_blocking(move || story::digest(&wdb, hours, limit))
+                .await
+                .map_err(|e| ApiError::bad(format!("task: {e}")))?
+                .map_err(ApiError::from)?;
+            if md {
+                let text = story::digest_md(&v);
+                Ok(Json(json!({"markdown": text, "digest": v})))
+            } else {
+                Ok(Json(v))
+            }
+        }
+        _ => {
+            let target = q.target.clone().or(q.sel.clone()).unwrap_or_default();
+            if target.trim().is_empty() {
+                return Err(ApiError::bad("target (case or selector) is required"));
+            }
+            let arc = state.db.clone();
+            let v = tokio::task::spawn_blocking(move || -> Result<Value> {
+                let store = arc.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+                story::timeline(Some(&store), &wdb, &target, limit)
+            })
+            .await
+            .map_err(|e| ApiError::bad(format!("task: {e}")))?
+            .map_err(ApiError::from)?;
+            Ok(Json(v))
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct IdentityQ {
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default, alias = "selector")]
+    sel: Option<String>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    decision: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+async fn identity_get(State(state): State<AppState>, Query(q): Query<IdentityQ>) -> ApiResult {
+    let wdb = webindex::default_path(&state.db_path);
+    let action = q.action.clone().unwrap_or_else(|| "ls".into());
+    let v = tokio::task::spawn_blocking(move || -> Result<Value> {
+        match action.as_str() {
+            "set" | "add" => identity::set(
+                &wdb,
+                q.subject.as_deref().unwrap_or(""),
+                q.target.as_deref().unwrap_or(""),
+                q.decision.as_deref().unwrap_or("confirm"),
+                q.note.as_deref(),
+                q.actor.as_deref(),
+            ),
+            "rm" | "clear" | "delete" => identity::clear(&wdb, q.subject.as_deref().or(q.sel.as_deref()), q.target.as_deref()),
+            _ => identity::list(&wdb, q.sel.as_deref().or(q.subject.as_deref())),
+        }
+    })
+    .await
+    .map_err(|e| ApiError::bad(format!("task: {e}")))?
+    .map_err(ApiError::from)?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize, Default)]
+struct NarrativeQ {
+    #[serde(default, alias = "selector")]
+    sel: Option<String>,
+    #[serde(default)]
+    max_chars: Option<usize>,
+}
+
+async fn narrative_get(State(state): State<AppState>, Query(q): Query<NarrativeQ>) -> ApiResult {
+    let sel = q.sel.unwrap_or_default();
+    if sel.trim().is_empty() {
+        return Err(ApiError::bad("sel is required"));
+    }
+    let max_chars = q.max_chars.unwrap_or(12000);
+    let wdb = webindex::default_path(&state.db_path);
+    let arc = state.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let store = arc.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        llm::narrative(&store, &wdb, &sel, max_chars)
+    })
+    .await
+    .map_err(|e| ApiError::bad(format!("task: {e}")))?
+    .map_err(ApiError::from)?;
+    Ok(Json(v))
+}
+
+async fn doctor_get(State(state): State<AppState>) -> ApiResult {
+    let wdb = webindex::default_path(&state.db_path);
+    let arc = state.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let store = arc.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+        story::doctor(&store, &wdb)
+    })
+    .await
+    .map_err(|e| ApiError::bad(format!("task: {e}")))?
+    .map_err(ApiError::from)?;
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]

@@ -49,6 +49,9 @@ pub fn is_text_ext(ext: &str) -> bool {
             | "log"
             | "sql"
             | "eml"
+            | "mbox"
+            | "vcf"
+            | "vcard"
             | "rtf"
             | "yaml"
             | "yml"
@@ -194,8 +197,12 @@ pub fn extract_bytes(name: &str, bytes: &[u8]) -> Extracted {
                 Err(e) => out.warnings.push(format!("gzip: {e}")),
             }
         }
-        "eml" => {
-            out.kind = "eml".into();
+        e @ ("eml" | "mbox" | "vcf" | "vcard") => {
+            out.kind = if e == "eml" {
+                "eml".into()
+            } else {
+                "text".into()
+            };
             out.text = clean_text(&String::from_utf8_lossy(bytes));
             out.parts = 1;
         }

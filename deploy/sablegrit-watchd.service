@@ -1,0 +1,23 @@
+[Unit]
+Description=Sablegrit local watch daemon (web monitors + job queue)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sablegrit
+# Put alert channels (SABLEGRIT_WEBHOOK_URL, SABLEGRIT_TG_BOT_TOKEN, SABLEGRIT_TG_CHAT_ID, SABLEGRIT_ALERT_EXEC) here:
+EnvironmentFile=-/etc/sablegrit/sablegrit.env
+ExecStart=/usr/local/bin/sablegrit watchd --db /var/lib/sablegrit/sablegrit.db --interval 300
+StateDirectory=sablegrit
+WorkingDirectory=/var/lib/sablegrit
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sablegrit
+
+[Install]
+WantedBy=multi-user.target

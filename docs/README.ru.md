@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/instal
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.7.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.0 mcp
 ```
 
 MCP-сервер подключается одной командой (Claude Code):
@@ -54,7 +54,7 @@ claude mcp add sablegrit -- sablegrit mcp --db "$HOME/sablegrit.db"
 как `io.github.MyNameIsNikki/sablegrit` — без своего бинаря, только Docker:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.7.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.0 mcp
 ```
 
 Подробности для Claude Desktop, VS Code и Cursor — в [docs/MCP.md](MCP.md).
@@ -419,10 +419,13 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   `/api/webdb?action=history|search|entity|docs|stats|prune&…`, `/api/webwatch?action=ls|add|rm|run|alerts|ack|deliver|delivery&…`,
   `/api/jobs?action=ls|add|show|cancel|run|summary&…`, `/api/tgcrawl?target=&pages=&per_page=&save=`,
   `/api/cross?sel=&limit=`, `/api/case?action=new|ls|show|add-doc|add-file|note|sync|report|export&…`,
-  `/api/playbook?action=list|show|run&name=&sel=&…`.
-- **MCP**: 31 read-only tools - `sablegrit_webwatch` (веб-мониторы),
+  `/api/playbook?action=list|show|run&name=&sel=&…`, `/api/story?action=timeline|compare|digest&…`,
+  `/api/identity?action=set|ls|rm&…`, `/api/narrative?sel=&max_chars=`, `/api/doctor`.
+- **MCP**: 36 tools — `sablegrit_webwatch` (веб-мониторы),
   `sablegrit_webdb`, `sablegrit_tgcrawl`, `sablegrit_jobs`, `sablegrit_notify`,
-  `sablegrit_recon`, `sablegrit_cross`, `sablegrit_case`, `sablegrit_playbook` и `model` у `sablegrit_hybrid`.
+  `sablegrit_recon`, `sablegrit_cross`, `sablegrit_case`, `sablegrit_playbook`,
+  `sablegrit_story`, `sablegrit_identity`, `sablegrit_narrative`,
+  `sablegrit_doctor`, `sablegrit_face_cluster` и `model` у `sablegrit_hybrid`.
 
 **Волна 20 — веб-мониторинг и ONNX-реранкер (0.4.0)**
 
@@ -449,7 +452,7 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   в ответе появляются `neural`, `base_score`, `rerank{enabled,model,candidates,note}`.
   Без фичи/модели поиск остаётся полностью офлайн и без моделей (graceful note).
   MCP `sablegrit_hybrid` получил аргумент `model`.
-- **MCP**: 31 read-only tools (в волне 20 добавлен `sablegrit_webwatch`).
+- **MCP**: 36 read-only tools (в волне 20 добавлен `sablegrit_webwatch`).
 
 **Волна 21 — алерты наружу, watchd, очередь задач, Telegram-архив и recon (0.5.0)**
 
@@ -485,6 +488,17 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   страницам, сущности, документы, статистика, чистка (`days`).
 - **Прочее**: `webindex::save_pages` (прямая запись страниц/постов в `web.db`
   с извлечением сущностей и обновлением FTS), 28 MCP-тулов, 77+ тестов.
+
+**Волна 24 — Story Engine, Identity Merge 2.0, локальный LLM, дайджесты, doctor, импорт почты (0.8.0)**
+
+- **Story Engine `story`** (`src/story.rs`): `story timeline <selector|case>` сливает события кроса, локальные источники, watch-диффы, элементы кейса и шаги custody-цепочки в одну хронологию; `story compare <caseA> <caseB>` — добавленные/удалённые/изменённые элементы + проверка цепочек; `story digest [--hours 24] [--md] [--deliver]` — непрочитанные алерты, диффы и активность кейсов, `--deliver` отправляет Markdown в настроенные каналы. API `/api/story`, MCP `sablegrit_story`.
+- **Identity Merge 2.0 `identity`** (алиас `merge`, `src/identity.rs`): решения аналитика confirm/reject/unsure между идентификаторами в `identity_decisions`; CLI `identity set|ls|rm`, rejected-рёбра убираются из `graph` и досье, confirmed помечаются. API `/api/identity`, MCP `sablegrit_identity`.
+- **Локальный LLM `narrative`** (`src/llm.rs`): только opt-in `SABLEGRIT_LLM_CMD` (команда читает промпт из stdin и печатает текст; таймаут `SABLEGRIT_LLM_TIMEOUT`, по умолчанию 120с); `narrative <selector>` скармливает досье и возвращает нарратив, ничего не уходит в сеть. API `/api/narrative`, MCP `sablegrit_narrative`.
+- **Doctor и проверки**: `doctor` — integrity local/web.db, FTS и все custody-цепочки кейсов; `plugin check [file]` и `playbook check [file]` — валидация декларативных JSON. API `/api/doctor`, MCP `sablegrit_doctor`, MCP `sablegrit_face_cluster`.
+- **Импорт**: `ingest` понимает `.mbox`, `.eml`, `.vcf`/`.vcard` (vCard `FN/N/EMAIL/TEL/NICKNAME` мапятся в поля).
+- **Dashboard**: карточка STORY на вкладке CASE (timeline, сравнение кейсов, дайджест и доставка), i18n EN/RU.
+- **Упаковка**: `install.ps1`/`install.sh` проверяют `SHA256SUMS.txt`, поддерживают `SABLEGRIT_VERSION`/`SABLEGRIT_HOME`; `docker-compose.yml` (MCP + `watchd`); `deploy/` — systemd unit и Windows Task Scheduler XML.
+- **Тесты/сборки**: 86 тестов; чистые `cargo check` с `--features onnx` и без.
 
 **Волна 23 — кейс-движок, хранилище доказательств, плейбуки, Watch 2.0 (0.7.0)**
 
@@ -723,7 +737,10 @@ src/
   cross.rs     кросс-резолв локального индекса и web.db, конфликты, таймлайн
   casefile.rs  кейс-движок: кейсы в web.db, evidence locker, отчёт, экспорт .tar.gz
   playbook.rs  декларативные плейбуки: web/plugin/tgcrawl/cross/graph/dossier/case
-  mcp.rs       MCP-сервер: stdio + POST /mcp, 31 read-only tools
+  story.rs     Story Engine: timeline, compare кейсов, digest, doctor
+  identity.rs  решения слияния идентификаторов, фильтрация графа и досье
+  llm.rs       локальный LLM-нарратив через SABLEGRIT_LLM_CMD (stdin/stdout)
+  mcp.rs       MCP-сервер: stdio + POST /mcp, 36 tools
   watch.rs     watchlist и алерты по изменениям индекса
   tui.rs       терминальный дашборд (ratatui)
   telegram.rs  публичный t.me профиль/канал

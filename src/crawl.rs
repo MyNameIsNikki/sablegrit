@@ -12,7 +12,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 use url::Url;
 
-const UA: &str = "Sablegrit/0.7 (local OSINT research; passive read-only; no-exec)";
+const UA: &str = "Sablegrit/0.8 (local OSINT research; passive read-only; no-exec)";
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_TEXT: usize = 20_000;
 
