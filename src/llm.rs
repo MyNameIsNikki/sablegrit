@@ -28,11 +28,14 @@ pub fn available() -> bool {
 }
 
 fn shell_command(cmd: &str) -> Command {
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         let mut c = Command::new("cmd");
         c.raw_arg(format!("/C {cmd}"));
         c
-    } else {
+    }
+    #[cfg(not(windows))]
+    {
         let mut c = Command::new("sh");
         c.arg("-c").arg(cmd);
         c
