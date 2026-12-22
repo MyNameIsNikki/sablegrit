@@ -3,7 +3,7 @@
 #   docker compose up -d watchd
 services:
   mcp:
-    image: ghcr.io/mynameisnikki/sablegrit:0.8.0
+    image: ghcr.io/mynameisnikki/sablegrit:0.8.1
     stdin_open: true
     tty: false
     volumes:
@@ -11,7 +11,7 @@ services:
     command: ["mcp", "--db", "/data/sablegrit.db"]
     restart: "no"
   watchd:
-    image: ghcr.io/mynameisnikki/sablegrit:0.8.0
+    image: ghcr.io/mynameisnikki/sablegrit:0.8.1
     volumes:
       - sablegrit-data:/data
     command: ["watchd", "--db", "/data/sablegrit.db", "--interval", "300"]

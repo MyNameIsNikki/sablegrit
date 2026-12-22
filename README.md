@@ -92,6 +92,7 @@ Network features are explicit, passive and public-GET only.
 - **Composite recon** - MCP `sablegrit_recon` chains open-web search (saved to
   `web.db`) + web-db evidence + local identity-resolution graph analytics in
   one call.
+- **Guided dashboard (0.8.1)** - the console opens with a Quick start card, a one-line hint under the tab bar for every tab, clearer tab names, a `?` help cheat sheet and a `/` focus shortcut for the top search field; EN/RU.
 - **Story engine (`story`)** - `story timeline <selector|case>` merges cross-resolve events, local sources, watch diffs, case items and custody chain steps into one chronological stream; `story compare <caseA> <caseB>` diffs two cases (added/removed/changed items + custody check); `story digest [--hours 24] [--md] [--deliver]` summarizes unacknowledged alerts, watch diffs and case activity, and `--deliver` pushes the Markdown digest through the env-configured alert channels. API `/api/story`, MCP `sablegrit_story`.
 - **Identity Merge 2.0 (`identity`, alias `merge`)** - record analyst confirm/reject/unsure decisions between identifiers in `identity_decisions`; `identity set <subject> <target> --decision reject|confirm|unsure [--note]`, `identity ls [--selector]`, `identity rm <subject> <target>`. Rejected edges are removed from `graph` output and dossier Markdown, confirmed edges are tagged. API `/api/identity`, MCP `sablegrit_identity`.
 - **Local LLM narrative (`narrative`)** - fully opt-in and local-only: set `SABLEGRIT_LLM_CMD` to any local CLI that reads a prompt on stdin and prints text (timeout `SABLEGRIT_LLM_TIMEOUT`, default 120s) and `narrative <selector>` feeds it the evidence dossier and returns an analyst narrative. Nothing is sent anywhere; API `/api/narrative`, MCP `sablegrit_narrative`.
@@ -163,7 +164,7 @@ lands in `target/release/sablegrit`. Docker, including the prebuilt GHCR image:
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.1 mcp
 ```
 
 Connect the MCP server in one command (Claude Code):
@@ -176,7 +177,7 @@ It is also in the [official MCP registry](https://registry.modelcontextprotocol.
 as `io.github.MyNameIsNikki/sablegrit` — no local binary needed, Docker only:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.1 mcp
 ```
 
 Claude Desktop, VS Code and Cursor configs: [docs/MCP.md](docs/MCP.md).

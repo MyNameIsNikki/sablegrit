@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # One-line install for Linux:
 #   curl -fsSL https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/install.sh | sh
-# Pick a version with SABLEGRIT_VERSION=0.8.0; verifies SHA256SUMS.txt.
+# Pick a version with SABLEGRIT_VERSION=0.8.1; verifies SHA256SUMS.txt.
 set -eu
 repo="MyNameIsNikki/sablegrit"
 asset="sablegrit-linux-x86_64"

@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/instal
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.0 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.1 mcp
 ```
 
 MCP-сервер подключается одной командой (Claude Code):
@@ -54,7 +54,7 @@ claude mcp add sablegrit -- sablegrit mcp --db "$HOME/sablegrit.db"
 как `io.github.MyNameIsNikki/sablegrit` — без своего бинаря, только Docker:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.0 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.1 mcp
 ```
 
 Подробности для Claude Desktop, VS Code и Cursor — в [docs/MCP.md](MCP.md).
@@ -490,6 +490,9 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
   с извлечением сущностей и обновлением FTS), 28 MCP-тулов, 77+ тестов.
 
 **Волна 24 — Story Engine, Identity Merge 2.0, локальный LLM, дайджесты, doctor, импорт почты (0.8.0)**
+
+- **Dashboard 0.8.1**: карточка «С чего начать», подсказка под меню для каждой вкладки, понятные названия вкладок, кнопка `?` со шпаргалкой и `/` для фокуса на строке поиска.
+
 
 - **Story Engine `story`** (`src/story.rs`): `story timeline <selector|case>` сливает события кроса, локальные источники, watch-диффы, элементы кейса и шаги custody-цепочки в одну хронологию; `story compare <caseA> <caseB>` — добавленные/удалённые/изменённые элементы + проверка цепочек; `story digest [--hours 24] [--md] [--deliver]` — непрочитанные алерты, диффы и активность кейсов, `--deliver` отправляет Markdown в настроенные каналы. API `/api/story`, MCP `sablegrit_story`.
 - **Identity Merge 2.0 `identity`** (алиас `merge`, `src/identity.rs`): решения аналитика confirm/reject/unsure между идентификаторами в `identity_decisions`; CLI `identity set|ls|rm`, rejected-рёбра убираются из `graph` и досье, confirmed помечаются. API `/api/identity`, MCP `sablegrit_identity`.
