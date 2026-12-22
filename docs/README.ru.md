@@ -496,7 +496,7 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
 - **Локальный LLM `narrative`** (`src/llm.rs`): только opt-in `SABLEGRIT_LLM_CMD` (команда читает промпт из stdin и печатает текст; таймаут `SABLEGRIT_LLM_TIMEOUT`, по умолчанию 120с); `narrative <selector>` скармливает досье и возвращает нарратив, ничего не уходит в сеть. API `/api/narrative`, MCP `sablegrit_narrative`.
 - **Doctor и проверки**: `doctor` — integrity local/web.db, FTS и все custody-цепочки кейсов; `plugin check [file]` и `playbook check [file]` — валидация декларативных JSON. API `/api/doctor`, MCP `sablegrit_doctor`, MCP `sablegrit_face_cluster`.
 - **Импорт**: `ingest` понимает `.mbox`, `.eml`, `.vcf`/`.vcard` (vCard `FN/N/EMAIL/TEL/NICKNAME` мапятся в поля).
-- **Dashboard**: карточка STORY на вкладке CASE (timeline, сравнение кейсов, дайджест и доставка), i18n EN/RU.
+- **Dashboard**: вкладка CASE получила карточку STORY (timeline, сравнение кейсов, превью и отправка дайджеста). Консоль стала понятнее: карточка «С чего начать», подсказка под меню для каждой вкладки, кнопка `?` со шпаргалкой и клавиша `/` для фокуса на строке поиска; i18n EN/RU.
 - **Упаковка**: `install.ps1`/`install.sh` проверяют `SHA256SUMS.txt`, поддерживают `SABLEGRIT_VERSION`/`SABLEGRIT_HOME`; `docker-compose.yml` (MCP + `watchd`); `deploy/` — systemd unit и Windows Task Scheduler XML.
 - **Тесты/сборки**: 86 тестов; чистые `cargo check` с `--features onnx` и без.
 

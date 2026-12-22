@@ -76,6 +76,24 @@ details{margin-top:8px;font-size:11px}
 details summary{cursor:pointer;color:var(--dim)}
 details li{font-size:11px;line-height:1.5;color:#7fd39a}
 .statline{font-size:11px;color:var(--dim);margin:6px 0}
+.tabs button{padding:4px 8px;font-size:10px;line-height:1.35}
+#stat{overflow:hidden;text-overflow:ellipsis;max-width:38%}
+.helpbtn{flex:0 0 auto;font-weight:700;min-width:32px}
+.tabdesc{font-size:11px;line-height:1.55;color:#9dfcba;border:1px solid #143d22;border-left:3px solid var(--ph);background:#08120a;padding:7px 9px;margin-bottom:12px}
+.welcome{border:1px solid var(--mid);background:linear-gradient(180deg,#0b1a0f,#08120a);padding:10px;margin-bottom:14px}
+.welcome h3{margin:0 0 6px;font-size:12px;letter-spacing:.14em;color:var(--ink);text-transform:uppercase}
+.welcome ol{margin:0 0 9px;padding-left:18px}
+.welcome li{font-size:11px;color:#9dfcba;line-height:1.5;margin-bottom:3px}
+.welcome .acts{display:flex;gap:6px;flex-wrap:wrap}
+.welcome .acts button{font-size:10px;padding:3px 8px}
+.modal{position:fixed;inset:0;z-index:30;display:none;background:rgba(3,6,3,.86);padding:24px;overflow:auto}
+.modal.on{display:flex;align-items:flex-start;justify-content:center}
+.modal-box{max-width:740px;width:100%;border:1px solid var(--ph);background:#08120a;padding:18px;box-shadow:0 0 40px rgba(51,255,102,.15)}
+.modal-box h2{font-size:13px;letter-spacing:.18em;color:var(--ink);margin:0 0 8px;border-bottom:1px solid var(--dim);padding-bottom:6px}
+.modal-box h3{font-size:12px;color:var(--ph);margin:13px 0 3px;letter-spacing:.04em}
+.modal-box p{font-size:12px;color:#9dfcba;margin:4px 0;line-height:1.6}
+.modal-box code{background:#0d1a10;border:1px solid #143d22;padding:0 4px;color:var(--ink)}
+.modal-close{margin-top:14px}
 @media (max-width:1100px){main{grid-template-columns:340px 1fr}}
 </style>
 </head>
@@ -89,6 +107,7 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
     <button id="go" data-i18n="go"></button>
     <button id="find" data-i18n="find"></button>
   </div>
+  <button id="helpbtn" class="helpbtn" data-i18n-title="help_open" aria-label="help">?</button>
   <select id="lang" data-i18n-title="lang_title" aria-label="language">
     <option value="ru">RU</option>
     <option value="en">EN</option>
@@ -108,8 +127,21 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
       <button data-tab="meta" data-i18n="tab_meta"></button>
       <button data-tab="ing" data-i18n="tab_ing"></button>
     </div>
+    <div id="tabdesc" class="tabdesc"></div>
 
     <div id="panel-sig">
+      <section class="welcome" id="welcome">
+        <h3 data-i18n="welcome_title"></h3>
+        <ol>
+          <li data-i18n="welcome_s1"></li>
+          <li data-i18n="welcome_s2"></li>
+          <li data-i18n="welcome_s3"></li>
+        </ol>
+        <div class="acts">
+          <button id="wel-ing" data-i18n="welcome_ing"></button>
+          <button id="wel-help" data-i18n="welcome_help"></button>
+        </div>
+      </section>
       <section><h2 data-i18n="clusters_h"></h2><div id="clusters" class="dim" data-i18n="clusters_none"></div></section>
       <section><h2 data-i18n="timeline_h"></h2><div id="timeline" class="dim">—</div></section>
       <section><h2 data-i18n="export_h"></h2><div id="basisout" class="dim" style="margin-bottom:6px">—</div><button id="stixgo" data-i18n="stix"></button> <button id="mispgo" data-i18n="misp"></button> <span id="stixout" class="dim"></span><div style="margin-top:6px"><button id="pdfgo" data-i18n="pdf"></button> <select id="pdftheme"><option value="dark" data-i18n="theme_dark"></option><option value="light" data-i18n="theme_light"></option></select> <span id="pdfout" class="dim"></span></div></section>
@@ -281,6 +313,18 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
   <div id="stage"><canvas id="graph"></canvas></div>
   <div id="logs"></div>
 </main>
+<div class="modal" id="helpmodal" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <h2 data-i18n="help_title"></h2>
+    <p data-i18n="help_intro"></p>
+    <h3 data-i18n="help_h1"></h3><p data-i18n="help_t1"></p>
+    <h3 data-i18n="help_h2"></h3><p data-i18n="help_t2"></p>
+    <h3 data-i18n="help_h3"></h3><p data-i18n="help_t3"></p>
+    <h3 data-i18n="help_h4"></h3><p data-i18n="help_t4"></p>
+    <h3 data-i18n="help_h5"></h3><p data-i18n="help_t5"></p>
+    <button id="helpclose" class="modal-close" data-i18n="help_close"></button>
+  </div>
+</div>
 <div class="drop" id="drop" data-i18n="drop_overlay"></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -292,9 +336,27 @@ async function api(path,opt){const r=await fetch(path,opt);if(!r.ok){const t=awa
 const I18N={
 en:{
  title:'Sablegrit — console',lang_title:'Interface language',
+ tab_graph:'GRAPH',tab_search:'SEARCH',tab_name:'NAME',tab_web:'WEB',tab_case:'CASES',tab_self:'MY DATA',tab_vec:'SIMILAR',tab_watch:'MONITORS',tab_meta:'SOURCES',tab_ing:'IMPORT',
+ desc_sig:'Overview: quick start, cases, timeline, export, graph explorer and AI narrative. The graph canvas is on the right — click any node to inspect it.',
+ desc_srch:'Full-text search over the local index: names, emails, phones, usernames, hashes, addresses. Multi-word AND, RU/EN translit, typo fallback and key:value filters.',
+ desc_name:'Find a person by name and optional city, online or offline, with candidate links for manual review.',
+ desc_web:'Open-web search and monitors: run a query, watch new hits and deliver alerts through configured channels. Web results are untrusted — verify manually.',
+ desc_case:'Cases and evidence locker: create a case, collect web pages and files, verify the hash-chained custody log, sync web evidence and export a bundle.',
+ desc_self:'Self-audit: see how exposed your own identifiers are online and what to clean up.',
+ desc_vec:'Similarity search: rank local records closest to a selector or text using lexical + semantic scores and RU/EN concepts.',
+ desc_watch:'Scheduled watches and alert feed: what changed since the last run, which alerts are new or unread.',
+ desc_meta:'Sources, dumps and plugins: what data is indexed, where it came from, and which connectors/plugins are installed or ready.',
+ desc_ing:'Import data: drop or pick a dump (CSV, TSV, TXT, SQLite, PDF, email, vCard, archive), then search it. Everything stays local.',
+ welcome_title:'Quick start',welcome_s1:'1. Import a dump or database (CSV, TXT, SQLite, PDF, mail, vCard) in the IMPORT tab or drop a file anywhere on this page.',welcome_s2:'2. Type a selector in the top bar — email:a@b.c, phone:+7999..., username:neo, hash:... or just a name. RESOLVE builds the identity graph; SEARCH looks up the local index.',welcome_s3:'3. Inspect links on the graph, collect web evidence in the WEB tab, and save everything into a case in CASES. The ? button explains every tab.',welcome_ing:'IMPORT DATA',welcome_help:'HOW TO USE',
+ help_open:'Help and cheat sheet',help_title:'How to use Sablegrit',help_intro:'Sablegrit is a local-first OSINT workstation. Your dumps, dossiers, cases and logs stay on this machine; web features only make passive public GET requests and respect robots.txt and rate limits.',
+ help_h1:'Top bar',help_t1:'Type a selector (email:, phone:, username:, hash:, name:) or free text, then press RESOLVE to build the graph for it or SEARCH to query the local index. Press / anywhere to focus this field.',
+ help_h2:'Tabs on the left',help_t2:'Each tab opens with a one-line hint under this bar. GRAPH is the overview (cases, timeline, export, graph explorer), SEARCH looks inside the dump, NAME searches people by name, WEB searches the open internet, CASES stores evidence, SIMILAR finds look-alikes, MONITORS tracks changes, SOURCES lists dumps and plugins, IMPORT ingests new files.',
+ help_h3:'Web and monitors',help_t3:'WEB runs a federated open-web query; enable “save to web.db” to keep pages and entities. WATCH and MONITORS create scheduled watches and show new alerts. Alerts leave the machine only if you configure env channels (webhook / Telegram / local command).',
+ help_h4:'Cases and evidence',help_t4:'Create a case in CASES, then sync web evidence, add docs/files/notes. Every add is written into a hash-chained custody log; verify and export a .tar.gz bundle (manifest, chain, items, dossier).',
+ help_h5:'Plugins and playbooks',help_t5:'Declarative plugins are JSON files in ./plugins or SABLEGRIT_PLAYBOOKS_DIR-style folders; run “plugin check” to validate them. Playbooks (local, quick, deep) chain web search, cross-resolution, graph, dossier and case sync in one run.',
+ help_close:'Got it, close',
  q_ph:'email: / phone: / username: / hash: … or any text: name, @handle, domain, phone — web: searches the internet',
  go:'RESOLVE',find:'SEARCH',
- tab_graph:'GRAPH',tab_search:'SEARCH',tab_name:'NAME',tab_web:'WEB',tab_case:'CASE',tab_self:'SELF',tab_vec:'VECTORS',tab_watch:'WATCH',tab_meta:'META',tab_ing:'INGEST',
  stat_line:'{records} records · {sources} sources · FTS5 {fts} · up {uptime}',fts_on:'on',fts_off:'off',
  clusters_h:'Clusters',clusters_none:'no selection',clusters_empty:'no clusters',
  timeline_h:'Timeline',export_h:'Export',basis:'legal basis: {label}',
@@ -373,9 +435,27 @@ en:{
 },
 ru:{
  title:'Sablegrit — консоль',lang_title:'Язык интерфейса',
+ tab_graph:'ГРАФ',tab_search:'ПОИСК',tab_name:'ИМЯ',tab_web:'ВЕБ',tab_case:'КЕЙСЫ',tab_self:'МОИ ДАННЫЕ',tab_vec:'ПОХОЖЕЕ',tab_watch:'МОНИТОРЫ',tab_meta:'ИСТОЧНИКИ',tab_ing:'ИМПОРТ',
+ desc_sig:'Обзор: с чего начать, кейсы, таймлайн, экспорт, обозреватель графа и AI-нарратив. Справа — граф связей, кликни по узлу, чтобы открыть детали.',
+ desc_srch:'Полнотекстовый поиск по локальному индексу: имена, email, телефоны, ники, хэши, адреса. Несколько слов = AND, транслит RU/EN, опечатки, фильтры key:value.',
+ desc_name:'Поиск человека по имени и городу — онлайн или офлайн, с кандидатами и ссылками для ручной проверки.',
+ desc_web:'Поиск в открытом вебе и мониторы: запусти запрос, следи за новыми находками и доставляй алерты в настроенные каналы. Веб-результаты недоверенные — проверяй вручную.',
+ desc_case:'Кейсы и хранилище доказательств: создай кейс, собирай веб-страницы и файлы, проверяй цепочку custody, синхронизируй веб-доказательства и экспортируй архив.',
+ desc_self:'Самопроверка: насколько твои собственные идентификаторы торчат в сети и что стоит подчистить.',
+ desc_vec:'Поиск похожего: ранжирование локальных записей по селектору или тексту (лексика + семантика + RU/EN концепты).',
+ desc_watch:'Расписания и лента алертов: что изменилось с прошлого запуска, какие алерты новые или непрочитанные.',
+ desc_meta:'Источники, дампы и плагины: какие данные проиндексированы, откуда они и какие коннекторы/плагины установлены и готовы.',
+ desc_ing:'Импорт данных: перетащи или выбери дамп (CSV, TSV, TXT, SQLite, PDF, почта, vCard, архивы) и ищи по нему. Всё остаётся локально.',
+ welcome_title:'С чего начать',welcome_s1:'1. Импортируй дамп или базу (CSV, TXT, SQLite, PDF, почта, vCard) во вкладке «Импорт» или просто перетащи файл в окно.',welcome_s2:'2. Введи селектор в строке сверху — email:a@b.c, phone:+7999..., username:neo, hash:... или просто имя. RESOLVE строит граф связей, SEARCH ищет по локальному индексу.',welcome_s3:'3. Изучай связи на графе, собирай веб-доказательства во вкладке «Веб» и сохраняй всё в кейс во вкладке «Кейсы». Кнопка ? объясняет каждую вкладку.',welcome_ing:'ИМПОРТИРОВАТЬ',welcome_help:'КАК ПОЛЬЗОВАТЬСЯ',
+ help_open:'Помощь и шпаргалка',help_title:'Как пользоваться Sablegrit',help_intro:'Sablegrit — локальная OSINT-станция. Дампы, досье, кейсы и логи остаются на этом компьютере; веб-функции делают только пассивные публичные GET-запросы и уважают robots.txt и лимиты.',
+ help_h1:'Строка сверху',help_t1:'Введи селектор (email:, phone:, username:, hash:, name:) или текст и нажми RESOLVE — построится граф, или SEARCH — поиск по локальному индексу. Клавиша / в любом месте фокусирует строку.',
+ help_h2:'Вкладки слева',help_t2:'У каждой вкладки под меню есть подсказка в одну строку. ГРАФ — обзор (кейсы, таймлайн, экспорт, обозреватель графа), ПОИСК — по дампу, ИМЯ — поиск людей по имени, ВЕБ — интернет, КЕЙСЫ — доказательства, ПОХОЖЕЕ — похожие записи, МОНИТОРЫ — отслеживание изменений, ИСТОЧНИКИ — дампы и плагины, ИМПОРТ — загрузка файлов.',
+ help_h3:'Веб и мониторы',help_t3:'ВЕБ запускает федеративный веб-поиск; включи «сохранять в web.db», чтобы копить страницы и сущности. WATCH и МОНИТОРЫ создают расписания и показывают новые алерты. Алерты уходят наружу только если настроены env-каналы (webhook / Telegram / локальная команда).',
+ help_h4:'Кейсы и доказательства',help_t4:'Создай кейс в КЕЙСАХ, синхронизируй веб-доказательства, добавляй документы, файлы и заметки. Каждое добавление попадает в hash-chained custody-лог; можно проверить цепочку и экспортировать .tar.gz (manifest, chain, items, досье).',
+ help_h5:'Плагины и playbook-сценарии',help_t5:'Декларативные плагины — это JSON-файлы в ./plugins или в папке из SABLEGRIT_PLUGINS_DIR; проверяй их командой plugin check. Playbooks (local, quick, deep) за один запуск цепляют веб-поиск, кросс-резолв, граф, досье и синк в кейс.',
+ help_close:'Понятно, закрыть',
  q_ph:'email: / phone: / username: / hash: … или любой текст: ФИО, @ник, домен, телефон — web: ищет в интернете',
  go:'В ГРАФ',find:'ИСКАТЬ',
- tab_graph:'ГРАФ',tab_search:'ПОИСК',tab_name:'ФИО',tab_web:'ВЕБ',tab_case:'КЕЙС',tab_self:'АУДИТ',tab_vec:'СЕТЬ',tab_watch:'WATCH',tab_meta:'МЕТА',tab_ing:'ДАМПЫ',
  stat_line:'{records} записей · {sources} источников · FTS5 {fts} · аптайм {uptime}',fts_on:'вкл',fts_off:'выкл',
  clusters_h:'Кластеры',clusters_none:'ничего не выбрано',clusters_empty:'кластеров нет',
  timeline_h:'Таймлайн',export_h:'Экспорт',basis:'правовое основание: {label}',
@@ -486,6 +566,7 @@ const TABS=['sig','srch','name','web','case','self','vec','watch','meta','ing'];
 function switchTab(name){
   document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab===name));
   for(const tab of TABS)$('panel-'+tab).style.display=tab===name?'':'none';
+  const td=$('tabdesc');if(td)td.textContent=t('desc_'+name);
   if(name==='watch')loadWatch();
   if(name==='web'&&!webCatalog.length)loadWebEngines();
   if(name==='web'){loadWebWatch();loadJobs();}
@@ -1136,8 +1217,19 @@ function applyLang(){
   document.querySelectorAll('[data-i18n]').forEach(el=>{el.textContent=t(el.dataset.i18n);});
   document.querySelectorAll('[data-i18n-ph]').forEach(el=>{el.placeholder=t(el.dataset.i18nPh);});
   document.querySelectorAll('[data-i18n-title]').forEach(el=>{el.title=t(el.dataset.i18nTitle);});
+  document.querySelectorAll('.tabs button').forEach(b=>{b.title=t('desc_'+b.dataset.tab);});
+  {const act=document.querySelector('.tabs button.on');if(act&&$('tabdesc'))$('tabdesc').textContent=t('desc_'+act.dataset.tab);}
   renderStats();renderClusters(lastClusters);renderTimeline(lastTimeline);renderSearch();renderName();renderWebEngines();renderWeb();renderWebWatch();renderDbs();renderPlugins();renderWatch();
 }
+const openHelp=()=>$('helpmodal').classList.add('on');
+const closeHelp=()=>$('helpmodal').classList.remove('on');
+$('helpbtn').onclick=openHelp;$('helpclose').onclick=closeHelp;
+$('helpmodal').addEventListener('click',e=>{if(e.target===$('helpmodal'))closeHelp();});
+$('wel-ing').onclick=()=>switchTab('ing');$('wel-help').onclick=openHelp;
+addEventListener('keydown',e=>{
+  if(e.key==='Escape')closeHelp();
+  if(e.key==='/'&&!/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)){e.preventDefault();$('q').focus();}
+});
 $('lang').onchange=()=>{LANG=$('lang').value;localStorage.setItem('sg_lang',LANG);applyLang();};
 applyLang();refreshStats();setInterval(refreshStats,15000);loadDbs();loadPlugins();loadWatch();loadWebEngines();
 log(t('log_ready'));
