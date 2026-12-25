@@ -1,6 +1,6 @@
 # One-line install for Windows:
 #   irm https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/install.ps1 | iex
-# Pick a version with $env:SABLEGRIT_VERSION = "0.8.1"; verifies SHA256SUMS.txt.
+# Pick a version with $env:SABLEGRIT_VERSION = "0.9.0"; verifies SHA256SUMS.txt.
 $ErrorActionPreference = "Stop"
 $repo = "MyNameIsNikki/sablegrit"
 $asset = "sablegrit-windows-x86_64.exe"

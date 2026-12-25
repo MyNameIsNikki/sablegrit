@@ -90,9 +90,18 @@ stats), `edges` (which selector produced which pivot) and truncation stats.
 Network rules are the same as `sablegrit_web`; `save` writes nodes to `web.db`.
 
 `sablegrit_graph` (`selector`, optional `hops` 1-3, `format` json/graphml/
-gexf/dot) resolves the identity graph and returns nodes/edges, density,
+gexf/dot/cypher) resolves the identity graph and returns nodes/edges, density,
 components, communities, modularity, PageRank, betweenness, top hubs, and an
-optional exported document when a text format is requested.
+optional exported document when a text format is requested (`cypher` emits a
+Neo4j-compatible MERGE script).
+
+`sablegrit_identity` accepts `action=suggest` (`selector`, optional `hops` 1-3,
+`limit`) for co-occurrence merge candidates with scores and shared record ids,
+and `action=path` (`a`, `b`, optional `hops` 1-8) for the shortest path between
+two selectors; `set`, `ls` and `rm` persist analyst decisions in `web.db`.
+`sablegrit_dossier` accepts `redact=full|client|public` (Safe Export): `client`
+masks emails, phones, IPs, password hashes and contact sections, `public` also
+hides names/usernames and raw dump rows.
 
 `sablegrit_extract` (`path`, optional `ocr`) extracts local text from PDF, ZIP,
 DOCX/XLSX/PPTX, ODT/ODS, TAR/GZ, HTML, RTF, EML and images (tesseract local
@@ -166,8 +175,9 @@ identifier links with local record counts and web URLs, `local_only`,
 `timeline` (dated web publications plus local sources). Read-only, no network.
 
 Dossier v3 (Markdown/HTML/PDF via `sablegrit_dossier`, CLI `dossier`, API
-`/api/dossier`) now includes the web-evidence section, cross-resolution
-(T1 links, conflicts, timeline) and graph analytics. `hybrid` adds an offline
+`/api/dossier` with optional `redact=full|client|public`) now includes the
+web-evidence section, cross-resolution (T1 links, conflicts, timeline), graph
+analytics and Safe Export redaction with a trailing redaction notice. `hybrid` adds an offline
 deterministic `semantic_bootstrap` embedding (256-dim hashed words + character
 trigrams) blended with the trigram cosine; the optional ONNX reranker still
 applies on top when a model is present.

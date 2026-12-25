@@ -61,6 +61,10 @@ struct SelQ {
     hops: Option<usize>,
     #[serde(default)]
     theme: Option<String>,
+    #[serde(default)]
+    redact: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -322,11 +326,36 @@ async fn verify_sel(State(state): State<AppState>, Query(q): Query<SelQ>) -> Api
 }
 
 async fn dossier(State(state): State<AppState>, Query(q): Query<SelQ>) -> ApiResult {
+    let profile = crate::redact::normalized(q.redact.as_deref().unwrap_or("full"));
     let v = (|| -> Result<Value> {
         let store = lock(&state)?;
         let wdb = webindex::default_path(&state.db_path);
-        let md = report::dossier_with(&store, &q.sel, Some(&wdb))?;
-        Ok(json!({ "selector": q.sel, "markdown": md }))
+        let fmt = q.format.as_deref().unwrap_or("markdown");
+        let (mut body, count) = if fmt == "html" {
+            let html = report::html_with(&store, &q.sel, Some(&wdb))?;
+            crate::redact::redact_html(&html, &profile)
+        } else {
+            let mut md = report::dossier_with(&store, &q.sel, Some(&wdb))?;
+            md.push_str(&crate::identity::decisions_md(&wdb, &q.sel));
+            crate::redact::redact(&md, &profile)
+        };
+        let notice = crate::redact::notice(&profile, count);
+        if !notice.is_empty() {
+            if fmt == "html" {
+                body.push_str(&format!("<footer><hr>{}</footer>", notice.replace('>', "").trim()));
+            } else {
+                body.push('\n');
+                body.push_str(&notice);
+            }
+        }
+        Ok(json!({
+            "selector": q.sel,
+            "format": fmt,
+            "markdown": body,
+            "redaction": profile,
+            "redactions": count,
+            "notice": notice,
+        }))
     })()?;
     Ok(Json(v))
 }
@@ -338,11 +367,13 @@ async fn dossier_pdf(
     let store = state.db.clone();
     let sel = q.sel.clone();
     let theme = q.theme.unwrap_or_else(|| "dark".to_string());
+    let profile = crate::redact::normalized(q.redact.as_deref().unwrap_or("full"));
+    let wdb = webindex::default_path(&state.db_path);
     let data = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let guard = store
             .lock()
             .map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
-        pdf::bytes(&guard, &sel, &theme)
+        pdf::bytes_with_profile(&guard, &sel, &theme, Some(&wdb), &profile)
     })
     .await
     .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
@@ -712,6 +743,7 @@ async fn graph_get(State(state): State<AppState>, Query(q): Query<GraphQ>) -> Ap
                 "graphml" => Some(graphx::graphml(&res)),
                 "gexf" => Some(graphx::gexf(&res)),
                 "dot" => Some(graphx::dot(&res)),
+                "cypher" => Some(graphx::cypher(&res)),
                 _ => None,
             };
             if let Some(t) = ex {
@@ -1118,11 +1150,20 @@ struct IdentityQ {
     note: Option<String>,
     #[serde(default)]
     actor: Option<String>,
+    #[serde(default)]
+    a: Option<String>,
+    #[serde(default)]
+    b: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    hops: Option<usize>,
 }
 
 async fn identity_get(State(state): State<AppState>, Query(q): Query<IdentityQ>) -> ApiResult {
     let wdb = webindex::default_path(&state.db_path);
     let action = q.action.clone().unwrap_or_else(|| "ls".into());
+    let arc = state.db.clone();
     let v = tokio::task::spawn_blocking(move || -> Result<Value> {
         match action.as_str() {
             "set" | "add" => identity::set(
@@ -1134,6 +1175,25 @@ async fn identity_get(State(state): State<AppState>, Query(q): Query<IdentityQ>)
                 q.actor.as_deref(),
             ),
             "rm" | "clear" | "delete" => identity::clear(&wdb, q.subject.as_deref().or(q.sel.as_deref()), q.target.as_deref()),
+            "suggest" => {
+                let sel = q.sel.as_deref().or(q.subject.as_deref()).unwrap_or("");
+                if sel.trim().is_empty() {
+                    return Err(anyhow::anyhow!("sel is required for suggest"));
+                }
+                let store = arc.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+                let res = resolve::resolve(&store, sel, q.hops.unwrap_or(2).clamp(1, 3))?;
+                Ok(identity::suggest(&res, Some(&wdb), q.limit.unwrap_or(25)))
+            }
+            "path" => {
+                let from = q.a.as_deref().or(q.sel.as_deref()).unwrap_or("");
+                let to = q.b.as_deref().or(q.target.as_deref()).unwrap_or("");
+                if from.trim().is_empty() || to.trim().is_empty() {
+                    return Err(anyhow::anyhow!("a and b selectors are required for path"));
+                }
+                let store = arc.lock().map_err(|_| anyhow::anyhow!("db lock poisoned"))?;
+                let res = resolve::resolve(&store, from, 3)?;
+                Ok(identity::shortest_path(&res, from, to, q.hops.unwrap_or(6)))
+            }
             _ => identity::list(&wdb, q.sel.as_deref().or(q.subject.as_deref())),
         }
     })

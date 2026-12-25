@@ -19,6 +19,28 @@ use crate::resolve::{self, Resolution};
 use crate::store::Store;
 use crate::verify;
 
+thread_local! {
+    static REDACTION: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+struct RedactGuard;
+impl Drop for RedactGuard {
+    fn drop(&mut self) {
+        REDACTION.with(|p| p.borrow_mut().clear());
+    }
+}
+
+fn rtext(s: &str) -> String {
+    REDACTION.with(|p| {
+        let prof = p.borrow();
+        if prof.is_empty() {
+            s.to_string()
+        } else {
+            crate::redact::redact(s, &prof).0
+        }
+    })
+}
+
 /// JetBrains Mono Regular, embedded so the binary stays self-contained.
 const FONT_DATA: &[u8] = include_bytes!("../assets/JetBrainsMono-Regular.ttf");
 const FONT_PS: &str = "JetBrainsMono-Regular";
@@ -211,19 +233,21 @@ impl Builder {
 
     /// One visual line; advances the cursor.
     fn line(&mut self, text: &str, size: f32, color: [f32; 3], indent: f32) {
+        let text = rtext(text);
         let adv = advance(size);
         self.want(adv);
         let baseline = self.y - size * 0.78;
-        self.put(ML + indent, baseline, size, color, text);
+        self.put(ML + indent, baseline, size, color, &text);
         self.y -= adv;
     }
 
     /// Word-wrapped paragraph.
     fn para(&mut self, text: &str, size: f32, color: [f32; 3], indent: f32) {
+        let text = rtext(text);
         let avail = PW - ML - MR - indent;
         let per = (avail / (self.fonts.cw * size)).floor().max(8.0) as usize;
         let adv = advance(size);
-        for l in wrap(text, per) {
+        for l in wrap(&text, per) {
             self.want(adv);
             let baseline = self.y - size * 0.78;
             self.put(ML + indent, baseline, size, color, &l);
@@ -679,12 +703,29 @@ fn render(b: Builder, label: &str) -> Vec<u8> {
 }
 
 /// Render a dossier to PDF bytes. `theme` is `dark` or `light`.
+#[allow(dead_code)]
 pub fn bytes(store: &Store, selector: &str, theme: &str) -> Result<Vec<u8>> {
     bytes_with(store, selector, theme, None)
 }
 
 /// PDF dossier with optional web.db evidence + cross-resolution sections.
+#[allow(dead_code)]
 pub fn bytes_with(store: &Store, selector: &str, theme_name: &str, web_db: Option<&Path>) -> Result<Vec<u8>> {
+    bytes_with_profile(store, selector, theme_name, web_db, "full")
+}
+
+/// PDF dossier with optional web.db sections and a Safe Export redaction profile
+/// (`full`, `client` or `public`). Redaction happens at text emission time.
+pub fn bytes_with_profile(
+    store: &Store,
+    selector: &str,
+    theme_name: &str,
+    web_db: Option<&Path>,
+    redaction: &str,
+) -> Result<Vec<u8>> {
+    let profile = crate::redact::normalized(redaction);
+    let _guard = RedactGuard;
+    REDACTION.with(|p| *p.borrow_mut() = profile);
     let theme = Theme::get(theme_name);
     let res = resolve::resolve(store, selector, 2)?;
     let v = verify::verify(store, selector)?;
@@ -783,7 +824,19 @@ pub fn write(store: &Store, selector: &str, out: &Path, theme: &str) -> Result<u
 
 /// Render and write a dossier with optional web.db sections.
 pub fn write_with(store: &Store, selector: &str, out: &Path, theme: &str, web_db: Option<&Path>) -> Result<usize> {
-    let data = bytes_with(store, selector, theme, web_db)?;
+    write_with_profile(store, selector, out, theme, web_db, "full")
+}
+
+/// Render and write a dossier PDF with optional web.db sections and redaction profile.
+pub fn write_with_profile(
+    store: &Store,
+    selector: &str,
+    out: &Path,
+    theme: &str,
+    web_db: Option<&Path>,
+    redaction: &str,
+) -> Result<usize> {
+    let data = bytes_with_profile(store, selector, theme, web_db, redaction)?;
     if let Some(parent) = out.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;

@@ -1,6 +1,6 @@
 [package]
 name = "sablegrit"
-version = "0.8.1"
+version = "0.9.0"
 edition = "2021"
 description = "Sablegrit — local-first OSINT leak index and person-graph engine"
 

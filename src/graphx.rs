@@ -452,6 +452,36 @@ pub fn dot(res: &Resolution) -> String {
     out
 }
 
+/// Neo4j Cypher script creating the resolved graph (MERGE nodes and edges).
+pub fn cypher(res: &Resolution) -> String {
+    let mut out = String::from("// Sablegrit graph export -> Neo4j Cypher\n");
+    for n in &res.nodes {
+        out.push_str(&format!(
+            "MERGE (n:`{}` {{id: '{}'}}) SET n.label = '{}', n.weight = {};\n",
+            n.kind.replace('`', ""),
+            n.id.replace('\\', "\\\\").replace('\'', "\\'"),
+            n.label.replace('\\', "\\\\").replace('\'', "\\'"),
+            n.weight
+        ));
+    }
+    for e in &res.edges {
+        out.push_str(&format!(
+            "MATCH (a {{id: '{}'}}), (b {{id: '{}'}}) MERGE (a)-[:`{}` {{weight: {}}}]->(b);\n",
+            e.from.replace('\\', "\\\\").replace('\'', "\\'"),
+            e.to.replace('\\', "\\\\").replace('\'', "\\'"),
+            e.kind.replace('`', "").to_uppercase(),
+            e.weight
+        ));
+    }
+    out.push_str(&format!(
+        "// selector: {}\n// nodes: {} · edges: {}\n",
+        res.selector.replace('\n', " "),
+        res.nodes.len(),
+        res.edges.len()
+    ));
+    out
+}
+
 fn esc_dot(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -467,6 +497,7 @@ pub fn export(res: &Resolution, path: &Path) -> Result<String> {
         "graphml" | "xml" => (graphml(res), "graphml"),
         "gexf" => (gexf(res), "gexf"),
         "dot" | "gv" => (dot(res), "dot"),
+        "cypher" | "cql" => (cypher(res), "cypher"),
         "json" => (
             serde_json::to_string_pretty(&crate::resolve::as_json(res))?,
             "json",

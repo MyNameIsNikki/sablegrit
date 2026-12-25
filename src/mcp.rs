@@ -209,7 +209,8 @@ pub fn tool_defs() -> Value {
             "Render an evidence dossier for a selector as markdown (default), STIX 2.1 bundle, MISP 2.4 event, or self-contained HTML with a force graph. Returns the document text, cites provenance and confidence, and never invents facts; markdown is the most token-efficient format.",
             json!({
                 "selector": selector_prop(),
-                "format": { "type": "string", "enum": ["markdown", "stix", "misp", "html"], "default": "markdown" }
+                "format": { "type": "string", "enum": ["markdown", "stix", "misp", "html"], "default": "markdown" },
+                "redact": { "type": "string", "enum": ["full", "client", "public"], "default": "full", "description": "Safe Export redaction profile: full, client (masks contact identifiers), public (also names/usernames and raw rows)" }
             }),
             json!(["selector"])
         ),
@@ -297,7 +298,7 @@ pub fn tool_defs() -> Value {
             json!({
                 "selector": { "type": "string", "description": "email:/phone:/username:/hash: or raw value" },
                 "hops": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 },
-                "format": { "type": "string", "enum": ["json", "graphml", "gexf", "dot"], "default": "json" }
+                "format": { "type": "string", "enum": ["json", "graphml", "gexf", "dot", "cypher"], "default": "json" }
             }),
             json!(["selector"])
         ),
@@ -483,10 +484,14 @@ pub fn tool_defs() -> Value {
             "sablegrit_identity",
             "Identity Merge 2.0: persisted analyst decisions about links between two selectors in web.db. action=set records confirm/reject/unsure with optional note and actor; ls lists decisions (optionally for one selector); rm removes a decision or all decisions for a selector. Applied to graphs (rejected edges dropped, confirmed/unsure marked), dossiers and reports.",
             json!({
-                "action": { "type": "string", "enum": ["set", "ls", "rm"], "default": "ls" },
+                "action": { "type": "string", "enum": ["set", "ls", "rm", "suggest", "path"], "default": "ls" },
                 "subject": { "type": "string", "description": "First selector for set/rm" },
                 "target": { "type": "string", "description": "Second selector for set/rm" },
-                "selector": { "type": "string", "description": "Filter for ls" },
+                "selector": { "type": "string", "description": "Filter for ls / selector for suggest" },
+                "a": { "type": "string", "description": "Start selector for path" },
+                "b": { "type": "string", "description": "Target selector for path" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 25 },
+                "hops": { "type": "integer", "minimum": 1, "maximum": 8, "default": 6 },
                 "decision": { "type": "string", "enum": ["confirm", "reject", "unsure"], "default": "confirm" },
                 "note": { "type": "string" },
                 "actor": { "type": "string" }
@@ -672,14 +677,39 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
         "sablegrit_dossier" => {
             let selector = arg_str(args, "selector").unwrap_or_default();
             let wdb = crate::webindex::default_path(store.path());
+            let profile = crate::redact::normalized(arg_str(args, "redact").unwrap_or("full"));
+            let finish = |body: String, html: bool| -> String {
+                if profile == "full" {
+                    return body;
+                }
+                let (mut red, n) = if html {
+                    crate::redact::redact_html(&body, &profile)
+                } else {
+                    crate::redact::redact(&body, &profile)
+                };
+                let notice = crate::redact::notice(&profile, n);
+                if !notice.is_empty() {
+                    if html {
+                        red.push_str(&format!("<footer><hr>{}</footer>", notice.replace('>', "").trim()));
+                    } else {
+                        red.push('\n');
+                        red.push_str(&notice);
+                    }
+                }
+                red
+            };
             match arg_str(args, "format").unwrap_or("markdown") {
                 "stix" => Ok(json_text(&report::stix(store, selector)?)),
                 "misp" => Ok(json_text(&misp::event(store, selector)?)),
                 "html" => {
                     let html = report::html_with(store, selector, Some(&wdb))?;
-                    Ok(text(html))
+                    Ok(text(finish(html, true)))
                 }
-                _ => Ok(text(report::dossier_with(store, selector, Some(&wdb))?)),
+                _ => {
+                    let mut md = report::dossier_with(store, selector, Some(&wdb))?;
+                    md.push_str(&identity::decisions_md(&wdb, selector));
+                    Ok(text(finish(md, false)))
+                }
             }
         }
         "sablegrit_wmn" => {
@@ -809,6 +839,7 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
                 "graphml" => Ok(text(graphx::graphml(&res))),
                 "gexf" => Ok(text(graphx::gexf(&res))),
                 "dot" => Ok(text(graphx::dot(&res))),
+                "cypher" => Ok(text(graphx::cypher(&res))),
                 _ => {
                     let a = graphx::analyze(&res);
                     Ok(json_text(&graphx::as_json(&res, &a)))
@@ -1134,6 +1165,18 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value> {
                 "rm" | "clear" | "delete" => {
                     let subject = arg_str(args, "subject").or_else(|| arg_str(args, "selector"));
                     identity::clear(&wdb, subject, arg_str(args, "target"))?
+                }
+                "suggest" => {
+                    let sel = arg_str(args, "selector").or_else(|| arg_str(args, "subject")).unwrap_or("");
+                    let hops = arg_usize(args, "hops").unwrap_or(2).clamp(1, 3);
+                    let res = resolve::resolve(store, sel, hops)?;
+                    identity::suggest(&res, Some(&wdb), arg_usize(args, "limit").unwrap_or(25))
+                }
+                "path" => {
+                    let from = arg_str(args, "a").or_else(|| arg_str(args, "selector")).unwrap_or("");
+                    let to = arg_str(args, "b").or_else(|| arg_str(args, "target")).unwrap_or("");
+                    let res = resolve::resolve(store, from, 3)?;
+                    identity::shortest_path(&res, from, to, arg_usize(args, "hops").unwrap_or(6))
                 }
                 _ => identity::list(&wdb, arg_str(args, "selector").or_else(|| arg_str(args, "subject")))?,
             };

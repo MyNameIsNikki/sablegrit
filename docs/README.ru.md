@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/MyNameIsNikki/sablegrit/main/instal
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.1 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.9.0 mcp
 ```
 
 MCP-сервер подключается одной командой (Claude Code):
@@ -54,7 +54,7 @@ claude mcp add sablegrit -- sablegrit mcp --db "$HOME/sablegrit.db"
 как `io.github.MyNameIsNikki/sablegrit` — без своего бинаря, только Docker:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.1 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.9.0 mcp
 ```
 
 Подробности для Claude Desktop, VS Code и Cursor — в [docs/MCP.md](MCP.md).
@@ -492,6 +492,12 @@ wmn torvalds --cats tech --deep          # только tech + слабые си
 **Волна 24 — Story Engine, Identity Merge 2.0, локальный LLM, дайджесты, doctor, импорт почты (0.8.0)**
 
 - **Dashboard 0.8.1**: карточка «С чего начать», подсказка под меню для каждой вкладки, понятные названия вкладок, кнопка `?` со шпаргалкой и `/` для фокуса на строке поиска.
+**Волна 25 — Safe Export, Identity suggest/path, Cypher, мастер и палитра команд (0.9.0)**
+
+- **Safe Export (`--redact`)**: `dossier <selector> --redact client|public` для Markdown, `--html` и `--pdf`; API `redact=` в `/api/dossier` и `/api/dossier.pdf`; MCP-параметр `redact` у `sablegrit_dossier`. `full` (по умолчанию) экспортирует всё; `client` маскирует email, телефоны, IP, хеши паролей и контактные разделы; `public` дополнительно скрывает имена/ники и целые строки сырых дампов. В конце документа — уведомление о маскировании, а мастер в dashboard применяет профиль к Markdown, HTML и PDF.
+- **Identity suggest и path**: `identity suggest <selector> [--limit N] [--json]` предлагает кандидатов на слияние по совместной встречаемости в локальных записях (score, общие записи) и пропускает пары с уже принятым решением; `identity path <from> <to> [--hops N] [--json]` ищет кратчайшую цепочку между селекторами. API `/api/identity?action=suggest|path`, MCP `sablegrit_identity` с действиями `suggest` и `path`. Подсказки — не доказательство: подтверждайте через `identity set`.
+- **Экспорт графа в Cypher**: `graph <selector> --out graph.cypher` (а также `.graphml`, `.gexf`, `.dot`, `.json`), API `format=cypher`, MCP `sablegrit_graph` `format: "cypher"` — Neo4j-совместимый скрипт `MERGE`.
+- **Палитра команд, мастер расследования и действия по узлу (0.9.0)**: `Ctrl+K` (или кнопка в шапке) открывает фильтруемую палитру действий (вкладки, граф, слияния, путь, досье, справка, язык); мастер «Новое расследование» ведёт по шагам селектор → импорт → веб → досье с профилем Safe Export; клик по узлу графа даёт действия Граф / Путь / Слияния / Досье; на вкладке GRAPH появилась панель Identity и путь с кнопками Подтвердить/Отклонить; операции сообщают о себе тостами.
 
 
 - **Story Engine `story`** (`src/story.rs`): `story timeline <selector|case>` сливает события кроса, локальные источники, watch-диффы, элементы кейса и шаги custody-цепочки в одну хронологию; `story compare <caseA> <caseB>` — добавленные/удалённые/изменённые элементы + проверка цепочек; `story digest [--hours 24] [--md] [--deliver]` — непрочитанные алерты, диффы и активность кейсов, `--deliver` отправляет Markdown в настроенные каналы. API `/api/story`, MCP `sablegrit_story`.

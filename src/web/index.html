@@ -94,6 +94,16 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
 .modal-box p{font-size:12px;color:#9dfcba;margin:4px 0;line-height:1.6}
 .modal-box code{background:#0d1a10;border:1px solid #143d22;padding:0 4px;color:var(--ink)}
 .modal-close{margin-top:14px}
+.toastwrap{position:fixed;right:14px;top:54px;z-index:60;display:flex;flex-direction:column;gap:6px;pointer-events:none}
+.toast{background:#0b0f0b;border:1px solid var(--fg);color:var(--fg);padding:8px 12px;font-size:12px;max-width:340px;box-shadow:0 0 12px rgba(51,255,102,.25);animation:tin .2s}
+.toast.err{border-color:#ff5555;color:#ff8080}.toast.warn{border-color:var(--amber);color:var(--amber)}
+@keyframes tin{from{opacity:0;transform:translateX(12px)}to{opacity:1}}
+.pal-list{display:flex;flex-direction:column;gap:4px;max-height:320px;overflow:auto;margin-top:8px}
+.pal-item{display:flex;justify-content:space-between;gap:10px;padding:7px 9px;border:1px solid #1d3a28;cursor:pointer;font-size:12px}
+.pal-item.on,.pal-item:hover{border-color:var(--fg);background:#0f1f15}
+.pal-item .h{color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46%}
+.wiz-step{display:none}.wiz-step.on{display:block}
+.wiz-acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
 @media (max-width:1100px){main{grid-template-columns:340px 1fr}}
 </style>
 </head>
@@ -107,6 +117,7 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
     <button id="go" data-i18n="go"></button>
     <button id="find" data-i18n="find"></button>
   </div>
+  <button id="cmdpal" class="helpbtn" data-i18n-title="cmdpal_open" aria-label="command palette">&#8984;K</button>
   <button id="helpbtn" class="helpbtn" data-i18n-title="help_open" aria-label="help">?</button>
   <select id="lang" data-i18n-title="lang_title" aria-label="language">
     <option value="ru">RU</option>
@@ -148,6 +159,11 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
       <section><h2 data-i18n="graphx_h"></h2>
         <div style="display:flex;gap:5px"><input id="graphsel" style="flex:1" data-i18n-ph="graphx_ph"><button id="graphgo" data-i18n="graphx_go"></button></div>
         <div id="graphxout" class="dim" style="font-size:11px;margin-top:6px;white-space:normal"></div>
+      </section>
+      <section><h2 data-i18n="ident_h"></h2>
+        <div style="display:flex;gap:5px"><input id="graphselb" style="flex:1" data-i18n-ph="ident_b_ph"><button id="pathgo" data-i18n="ident_path"></button></div>
+        <div style="display:flex;gap:5px;margin-top:5px;flex-wrap:wrap"><button id="suggestgo" data-i18n="ident_suggest"></button><button id="pathswap" data-i18n="ident_swap"></button></div>
+        <div id="identout" class="dim" style="font-size:11px;margin-top:6px;white-space:normal"></div>
       </section>
     </div>
 
@@ -322,7 +338,26 @@ details li{font-size:11px;line-height:1.5;color:#7fd39a}
     <h3 data-i18n="help_h3"></h3><p data-i18n="help_t3"></p>
     <h3 data-i18n="help_h4"></h3><p data-i18n="help_t4"></p>
     <h3 data-i18n="help_h5"></h3><p data-i18n="help_t5"></p>
+    <h3 data-i18n="help_h6"></h3><p data-i18n="help_t6"></p>
     <button id="helpclose" class="modal-close" data-i18n="help_close"></button>
+  </div>
+</div>
+<div class="modal" id="palmodal" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <h2 data-i18n="pal_title"></h2>
+    <input id="palq" style="width:100%" data-i18n-ph="pal_ph" autocomplete="off">
+    <div id="pallist" class="pal-list"></div>
+    <button id="palclose" class="modal-close" data-i18n="help_close"></button>
+  </div>
+</div>
+<div class="modal" id="wizmodal" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <h2 data-i18n="wiz_title"></h2>
+    <div class="wiz-step on" data-step="1"><h3 data-i18n="wiz_s1"></h3><p data-i18n="wiz_s1t"></p><input id="wizsel" style="width:100%" data-i18n-ph="wiz_sel_ph"><div class="wiz-acts"><button id="wizgo1" data-i18n="wiz_resolve"></button><button id="wiznext1" data-i18n="wiz_next"></button></div></div>
+    <div class="wiz-step" data-step="2"><h3 data-i18n="wiz_s2"></h3><p data-i18n="wiz_s2t"></p><div class="wiz-acts"><button id="wizimport" data-i18n="wiz_open_import"></button><button id="wiznext2" data-i18n="wiz_next"></button><button id="wizback2" data-i18n="wiz_back"></button></div></div>
+    <div class="wiz-step" data-step="3"><h3 data-i18n="wiz_s3"></h3><p data-i18n="wiz_s3t"></p><div class="wiz-acts"><button id="wizweb" data-i18n="wiz_open_web"></button><button id="wiznext3" data-i18n="wiz_next"></button><button id="wizback3" data-i18n="wiz_back"></button></div></div>
+    <div class="wiz-step" data-step="4"><h3 data-i18n="wiz_s4"></h3><p data-i18n="wiz_s4t"></p><select id="wizredact" style="width:100%"><option value="full" data-i18n="redact_full"></option><option value="client" data-i18n="redact_client"></option><option value="public" data-i18n="redact_public"></option></select><div class="wiz-acts"><button id="wizmd" data-i18n="wiz_md"></button><button id="wizhtml" data-i18n="wiz_html"></button><button id="wizpdf" data-i18n="wiz_pdf"></button><button id="wizback4" data-i18n="wiz_back"></button></div></div>
+    <button id="wizclose" class="modal-close" data-i18n="help_close"></button>
   </div>
 </div>
 <div class="drop" id="drop" data-i18n="drop_overlay"></div>
@@ -431,7 +466,13 @@ en:{
  webwatch_deliver:'DELIVER',webwatch_no_channels:'no delivery channels configured (SABLEGRIT_WEBHOOK_URL / SABLEGRIT_TG_BOT_TOKEN+SABLEGRIT_TG_CHAT_ID / SABLEGRIT_ALERT_EXEC)',webwatch_delivery:'delivered: sent {s} · failed {f} · pending {p}',
  jobs_h:'Job queue',jobs_add:'+ QUEUE',jobs_run:'RUN',jobs_query_ph:'query / url / channel',jobs_empty:'queue is empty',jobs_counts:'queued {q} · done {d} · error {e}',jobs_need_query:'enter a query, url or channel',jobs_run_done:'jobs: processed {p} · ok {o} · failed {f}',
  case_h:'Case engine + evidence locker',case_name_ph:'new case name (a-z 0-9 _ -)',case_new:'+ CASE',case_sel_ph:'case name for sync / export',case_sync:'SYNC WEB EVIDENCE',case_refresh:'REFRESH',case_export:'EXPORT .tar.gz',case_empty:'No cases yet: create one, then sync saved web.db evidence for a selector.',case_show:'SHOW',case_need_name:'enter a case name',case_need_sel:'enter a case name and a selector (search box)',case_created:'case «{name}» created',case_synced:'case «{name}»: synced {added} of {found} saved documents', story_h:'Story engine',story_sel_ph:'selector or case name',story_timeline:'TIMELINE',story_b_ph:'second case to compare',story_compare:'COMPARE',story_digest:'DIGEST',story_deliver:'DELIVER DIGEST',story_empty:'no events for this selector or case',story_events:'events: {n}',story_cmp:'compare {a} ↔ {b}: +{add} -{rem} ~{chg}',story_digest_done:'digest: alerts {a} (high {h}) · diffs {d} · cases {c}',story_digest_sent:'digest sent to {s} channel(s), failed {f}',story_digest_no_channels:'no delivery channels configured',
- node_h:'Node',node_click:'click a node in the graph',drop_overlay:'DROP FILE'
+ node_h:'Node',node_click:'click a node in the graph',cmdpal_open:'Command palette (Ctrl+K)',pal_title:'Command palette',pal_ph:'Type an action or tab...',pal_none:'nothing found',pal_wizard:'New investigation (wizard)',pal_wizard_h:'4 steps: selector - import - web - dossier',pal_graph:'Build graph for current selector',pal_suggest:'Suggest identity merges',pal_path:'Find path between selectors',pal_md:'Dossier: Markdown',pal_pdf:'Dossier: PDF',pal_tab:'Tab',pal_help:'Open help',pal_lang:'Switch language',
+wiz_title:'New investigation',wiz_s1:'Step 1 - Selector',wiz_s1t:'Enter email:, phone:, username:, hash: or a name. This selector becomes the starting point.',wiz_sel_ph:'email:neo@example.com or username:neo',wiz_resolve:'Resolve and continue',wiz_next:'Next',wiz_back:'Back',wiz_s2:'Step 2 - Local data',wiz_s2t:'Add local dumps, CSV, SQLite, mail or vCard in the IMPORT tab - or skip if your data is already loaded.',wiz_open_import:'Open import',wiz_s3:'Step 3 - Open web',wiz_s3t:'Passive search of public sources (GET-only, robots.txt and rate limits respected). Optional.',wiz_open_web:'Open web search',wiz_s4:'Step 4 - Dossier and export',wiz_s4t:'Pick a Safe Export profile: full hides nothing, client masks contacts and hashes, public also masks names, usernames and raw rows.',redact_full:'full - internal copy',redact_client:'client - client-ready',redact_public:'public - publishable',wiz_md:'Markdown',wiz_html:'HTML',wiz_pdf:'PDF',
+node_graph:'Graph',node_path:'Path',node_suggest:'Merges',node_dossier:'Dossier',node_path_hint:'Node A set - enter selector B and press Find path',
+ident_h:'Identity & path',ident_b_ph:'selector B (username:neo / email:a@b.c)',ident_path:'FIND PATH',ident_suggest:'SUGGEST MERGES',ident_swap:'SWAP A/B',ident_need_sel:'enter selector A',ident_need_two:'both selectors A and B are required',ident_no_suggest:'no candidates - already decided or too few records',ident_suggest_head:'candidates: {n} of {total}',ident_shared:'shared records: {n}',ident_confirm:'Confirm',ident_reject:'Reject',ident_confirmed:'merge confirmed',ident_rejected:'merge rejected',ident_no_path:'no path found (up to 6 hops)',ident_path_head:'shortest path: {n} hop(s)',
+dossier_redacted:'dossier opened - {n} value(s) masked',dossier_pdf_ok:'PDF dossier opened in a new tab',popup_blocked:'allow pop-ups to open the dossier',wiz_resolved:'selector {sel} resolved',
+help_h6:'Command palette and wizard',help_t6:'Ctrl+K opens the command palette: jump to tabs, build a graph, suggest identity merges, find the shortest path between two selectors, or export a dossier. The New Investigation wizard walks selector - import - web - dossier and applies a Safe Export profile (full / client / public). Click any graph node for quick actions.',
+drop_overlay:'DROP FILE'
 },
 ru:{
  title:'Sablegrit — консоль',lang_title:'Язык интерфейса',
@@ -530,7 +571,13 @@ ru:{
  webwatch_deliver:'ДОСТАВИТЬ',webwatch_no_channels:'каналы доставки не настроены (SABLEGRIT_WEBHOOK_URL / SABLEGRIT_TG_BOT_TOKEN+SABLEGRIT_TG_CHAT_ID / SABLEGRIT_ALERT_EXEC)',webwatch_delivery:'доставка: отправлено {s} · ошибок {f} · в очереди {p}',
  jobs_h:'Очередь задач',jobs_add:'+ В ОЧЕРЕДЬ',jobs_run:'ЗАПУСТИТЬ',jobs_query_ph:'запрос / url / канал',jobs_empty:'очередь пуста',jobs_counts:'queued {q} · done {d} · error {e}',jobs_need_query:'введи запрос, url или канал',jobs_run_done:'задачи: обработано {p} · успешно {o} · ошибок {f}',
  case_h:'Кейс-движок и хранилище доказательств',case_name_ph:'имя кейса (a-z 0-9 _ -)',case_new:'+ КЕЙС',case_sel_ph:'имя кейса для sync / экспорта',case_sync:'СИНХРОНИЗИРОВАТЬ ВЕБ-ДОКАЗАТЕЛЬСТВА',case_refresh:'ОБНОВИТЬ',case_export:'ЭКСПОРТ .tar.gz',case_empty:'Кейсов пока нет: создай кейс и синхронизируй сохранённые доказательства из web.db по селектору.',case_show:'ПОКАЗАТЬ',case_need_name:'введи имя кейса',case_need_sel:'введи имя кейса и селектор (в строке поиска)',case_created:'кейс «{name}» создан',case_synced:'кейс «{name}»: добавлено {added} из {found} сохранённых документов', story_h:'\\u0414\\u0432\\u0438\\u0436\\u043e\\u043a \\u0438\\u0441\\u0442\\u043e\\u0440\\u0438\\u0438',story_sel_ph:'\\u0441\\u0435\\u043b\\u0435\\u043a\\u0442\\u043e\\u0440 \\u0438\\u043b\\u0438 \\u0438\\u043c\\u044f \\u043a\\u0435\\u0439\\u0441\\u0430',story_timeline:'\\u0422\\u0410\\u0419\\u041c\\u041b\\u0410\\u0419\\u041d',story_b_ph:'\\u0432\\u0442\\u043e\\u0440\\u043e\\u0439 \\u043a\\u0435\\u0439\\u0441',story_compare:'\\u0421\\u0420\\u0410\\u0412\\u041d\\u0418\\u0422\\u042c',story_digest:'\\u0414\\u0410\\u0419\\u0414\\u0416\\u0415\\u0421\\u0422',story_deliver:'\\u041e\\u0422\\u041f\\u0420\\u0410\\u0412\\u0418\\u0422\\u042c \\u0414\\u0410\\u0419\\u0414\\u0416\\u0415\\u0421\\u0422',story_empty:'\\u043d\\u0435\\u0442 \\u0441\\u043e\\u0431\\u044b\\u0442\\u0438\\u0439',story_events:'\\u0441\\u043e\\u0431\\u044b\\u0442\\u0438\\u0439: {n}',story_cmp:'{a} \\u2194 {b}: +{add} -{rem} ~{chg}',story_digest_done:'\\u0434\\u0430\\u0439\\u0434\\u0436\\u0435\\u0441\\u0442: \\u0430\\u043b\\u0435\\u0440\\u0442\\u043e\\u0432 {a} (\\u0432\\u0430\\u0436\\u043d\\u044b\\u0445 {h}) \\u00b7 \\u0434\\u0438\\u0444\\u0444\\u043e\\u0432 {d} \\u00b7 \\u043a\\u0435\\u0439\\u0441\\u043e\\u0432 {c}',story_digest_sent:'\\u0434\\u0430\\u0439\\u0434\\u0436\\u0435\\u0441\\u0442 \\u043e\\u0442\\u043f\\u0440\\u0430\\u0432\\u043b\\u0435\\u043d: {s}, \\u043e\\u0448\\u0438\\u0431\\u043e\\u043a {f}',story_digest_no_channels:'\\u043a\\u0430\\u043d\\u0430\\u043b\\u044b \\u0434\\u043e\\u0441\\u0442\\u0430\\u0432\\u043a\\u0438 \\u043d\\u0435 \\u043d\\u0430\\u0441\\u0442\\u0440\\u043e\\u0435\\u043d\\u044b',
- node_h:'Узел',node_click:'кликни по узлу графа',drop_overlay:'БРОСЬ ФАЙЛ СЮДА'
+ node_h:'Узел',node_click:'кликни по узлу графа',cmdpal_open:'Палитра команд (Ctrl+K)',pal_title:'Палитра команд',pal_ph:'Введите действие или вкладку...',pal_none:'ничего не найдено',pal_wizard:'Новое расследование (мастер)',pal_wizard_h:'4 шага: селектор - импорт - веб - досье',pal_graph:'Построить граф для текущего селектора',pal_suggest:'Предложить слияния identity',pal_path:'Найти путь между селекторами',pal_md:'Досье: Markdown',pal_pdf:'Досье: PDF',pal_tab:'Вкладка',pal_help:'Открыть справку',pal_lang:'Переключить язык',
+wiz_title:'Новое расследование',wiz_s1:'Шаг 1 - Селектор',wiz_s1t:'Введите email:, phone:, username:, hash: или имя. Селектор станет точкой старта.',wiz_sel_ph:'email:neo@example.com или username:neo',wiz_resolve:'Разрешить и далее',wiz_next:'Далее',wiz_back:'Назад',wiz_s2:'Шаг 2 - Локальные данные',wiz_s2t:'Добавьте локальные дампы, CSV, SQLite, почту или vCard во вкладке ИМПОРТ - или пропустите, если база уже загружена.',wiz_open_import:'Открыть импорт',wiz_s3:'Шаг 3 - Открытый веб',wiz_s3t:'Пассивный поиск по публичным источникам (GET-only, с учётом robots.txt и лимитов). Можно пропустить.',wiz_open_web:'Открыть веб-поиск',wiz_s4:'Шаг 4 - Досье и экспорт',wiz_s4t:'Выберите профиль Safe Export: full ничего не скрывает, client маскирует контакты и хеши, public также скрывает имена, ники и сырые записи.',redact_full:'full - полный (внутренний)',redact_client:'client - для клиента',redact_public:'public - для публикации',wiz_md:'Markdown',wiz_html:'HTML',wiz_pdf:'PDF',
+node_graph:'Граф',node_path:'Путь',node_suggest:'Слияния',node_dossier:'Досье',node_path_hint:'Узел A задан - укажите селектор B и нажмите Найти путь',
+ident_h:'Identity и путь',ident_b_ph:'селектор B (username:neo / email:a@b.c)',ident_path:'НАЙТИ ПУТЬ',ident_suggest:'ПРЕДЛОЖИТЬ СЛИЯНИЯ',ident_swap:'⇄ A/B',ident_need_sel:'укажите селектор A',ident_need_two:'нужны оба селектора A и B',ident_no_suggest:'кандидатов нет - решения уже приняты или записей мало',ident_suggest_head:'кандидатов: {n} из {total}',ident_shared:'общих записей: {n}',ident_confirm:'Подтвердить',ident_reject:'Отклонить',ident_confirmed:'слияние подтверждено',ident_rejected:'слияние отклонено',ident_no_path:'путь не найден (до 6 шагов)',ident_path_head:'кратчайший путь: {n} шаг(ов)',
+dossier_redacted:'досье открыто - замаскировано {n}',dossier_pdf_ok:'PDF-досье открыто в новой вкладке',popup_blocked:'разрешите всплывающие окна, чтобы открыть досье',wiz_resolved:'селектор {sel} разрешён',
+help_h6:'Палитра команд и мастер',help_t6:'Ctrl+K открывает палитру команд: переход по вкладкам, построение графа, подсказки слияний identity, кратчайший путь между селекторами и экспорт досье. Мастер Новое расследование ведёт по шагам селектор - импорт - веб - досье и применяет профиль Safe Export (full / client / public). Клик по узлу графа открывает быстрые действия.',
+drop_overlay:'БРОСЬ ФАЙЛ СЮДА'
 }};
 const EXAMPLES={
  en:['bob ivanov','bobby','+7 999 555-66-77','email:bob@test.ru','source:demo','9f86d081'],
@@ -1208,6 +1255,125 @@ addEventListener('dragleave',e=>{e.preventDefault();if(--dragDepth<=0){dragDepth
 addEventListener('dragover',e=>e.preventDefault());
 addEventListener('drop',async e=>{e.preventDefault();dragDepth=0;drop.classList.remove('on');const f=e.dataTransfer.files[0];if(!f)return;log(t('ing_selected',{name:f.name,mb:(f.size/1048576).toFixed(1)}));const isImg=/\.(jpe?g|png|gif|webp|bmp)$/i.test(f.name);if(!isImg){switchTab('ing');await uploadFile(f);return;}try{const d=await api('/api/meta?name='+encodeURIComponent(f.name));$('metaout').innerHTML='<pre style="white-space:pre-wrap">'+esc(JSON.stringify(d,null,2))+'</pre>';}catch(err){log(String(err),'e');}});
 
+/* ---- wave 25: toasts, command palette, wizard, identity graph tools ---- */
+function toast(msg,kind='ok'){let w=$('toastwrap');if(!w){w=document.createElement('div');w.id='toastwrap';w.className='toastwrap';document.body.appendChild(w);}const d=document.createElement('div');d.className='toast '+kind;d.textContent=String(msg);w.appendChild(d);setTimeout(()=>{d.style.opacity='0';d.style.transition='opacity .4s';setTimeout(()=>d.remove(),420);},3600);}
+function openDossier(sel,format,redact){
+  if(!sel){toast(t('nothing_selected'),'err');return;}
+  redact=redact||'full';
+  if(format==='pdf'){
+    fetch('/api/dossier.pdf?sel='+encodeURIComponent(sel)+'&redact='+encodeURIComponent(redact)).then(async r=>{
+      if(!r.ok)throw new Error(await r.text());
+      const u=URL.createObjectURL(await r.blob());const w=window.open(u,'_blank');setTimeout(()=>URL.revokeObjectURL(u),60000);
+      toast(t('dossier_pdf_ok'));if(!w)toast(t('popup_blocked'),'warn');
+    }).catch(e=>toast(String(e),'err'));
+    return;
+  }
+  api('/api/dossier?sel='+encodeURIComponent(sel)+'&format='+encodeURIComponent(format)+'&redact='+encodeURIComponent(redact)).then(d=>{
+    const body=String(d.markdown||'');
+    const doc=format==='html'?body:'<!doctype html><meta charset="utf-8"><title>Sablegrit dossier</title><body style="background:#050806;color:#d7f5e1;padding:18px"><pre style="white-space:pre-wrap;font:12px/1.5 ui-monospace,Consolas,monospace;margin:0">'+esc(body)+'</pre></body>';
+    const u=URL.createObjectURL(new Blob([doc],{type:'text/html'}));const w=window.open(u,'_blank');setTimeout(()=>URL.revokeObjectURL(u),60000);
+    toast(t('dossier_redacted',{n:d.redactions||0}));if(!w)toast(t('popup_blocked'),'warn');
+  }).catch(e=>toast(String(e),'err'));
+}
+function identSelA(){return $('graphsel').value.trim()||$('q').value.trim();}
+function nodeSelector(n){return (n.kind==='record'||n.kind==='source'||n.kind==='selector')?String(n.label||''):(n.kind+':'+n.label);}
+async function suggestMerges(){
+  const sel=identSelA();const o=$('identout');
+  if(!sel){toast(t('ident_need_sel'),'err');return;}
+  o.textContent='...';
+  try{
+    const d=await api('/api/identity?action=suggest&sel='+encodeURIComponent(sel)+'&hops=2&limit=25');
+    const cs=d.candidates||[];
+    if(!cs.length){o.textContent=t('ident_no_suggest');toast(t('ident_no_suggest'),'warn');return;}
+    o.innerHTML='<div>'+esc(t('ident_suggest_head',{n:d.count,total:d.total}))+'</div>'+cs.map((c,i)=>'<div class="card" style="margin-top:5px"><div><b>'+esc(c.a.key)+'</b> &harr; <b>'+esc(c.b.key)+'</b></div><div class="dim">score '+esc(c.score)+' &middot; '+esc(t('ident_shared',{n:c.shared_records}))+'</div><div style="margin-top:4px;display:flex;gap:5px"><button data-ia="'+i+'" data-dec="confirm">'+esc(t('ident_confirm'))+'</button><button data-ia="'+i+'" data-dec="reject">'+esc(t('ident_reject'))+'</button></div></div>').join('');
+    o.querySelectorAll('button[data-ia]').forEach(b=>b.onclick=async()=>{
+      const c=cs[+b.dataset.ia],dec=b.dataset.dec;
+      try{await api('/api/identity?action=set&subject='+encodeURIComponent(c.a.key)+'&target='+encodeURIComponent(c.b.key)+'&decision='+dec+'&actor=dashboard');toast(dec==='confirm'?t('ident_confirmed'):t('ident_rejected'));b.closest('.card').style.opacity='.45';b.parentElement.querySelectorAll('button').forEach(x=>x.disabled=true);}catch(e){toast(String(e),'err');}
+    });
+    toast(t('ident_suggest_head',{n:d.count,total:d.total}));
+  }catch(e){o.textContent=String(e);toast(String(e),'err');}
+}
+async function findPath(){
+  const a=identSelA(),b=$('graphselb').value.trim(),o=$('identout');
+  if(!a||!b){toast(t('ident_need_two'),'err');return;}
+  o.textContent='...';
+  try{
+    const d=await api('/api/identity?action=path&a='+encodeURIComponent(a)+'&b='+encodeURIComponent(b)+'&hops=6');
+    if(!d.found){o.textContent=t('ident_no_path');toast(t('ident_no_path'),'warn');return;}
+    o.innerHTML='<div>'+esc(t('ident_path_head',{n:d.hops}))+'</div>'+(d.nodes||[]).map(n=>'<div class="card" style="margin-top:4px"><b>'+esc(n.label)+'</b> <span class="dim">'+esc(n.kind)+'</span></div>').join('');
+    toast(t('ident_path_head',{n:d.hops}));
+  }catch(e){o.textContent=String(e);toast(String(e),'err');}
+}
+$('suggestgo').onclick=()=>suggestMerges();
+$('pathgo').onclick=()=>findPath();
+$('pathswap').onclick=()=>{const a=$('graphsel').value,b=$('graphselb').value;$('graphsel').value=b;$('graphselb').value=a;};
+const nodeInfoBase=showNode;
+showNode=function(n){
+  const b=$('nodeinfo'),sel=nodeSelector(n);b.classList.remove('dim');
+  b.innerHTML='<div class="card"><b>'+esc(n.label)+'</b><div class="k">'+esc(n.kind)+' &middot; '+esc(n.id)+'</div><div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px"><button data-nact="graph">'+esc(t('node_graph'))+'</button><button data-nact="path">'+esc(t('node_path'))+'</button><button data-nact="suggest">'+esc(t('node_suggest'))+'</button><button data-nact="dossier">'+esc(t('node_dossier'))+'</button></div></div>';
+  b.querySelectorAll('[data-nact]').forEach(btn=>btn.onclick=()=>{
+    const a=btn.dataset.nact;
+    if(a==='graph'){$('graphsel').value=sel;switchTab('sig');runGraphExplorer();}
+    else if(a==='path'){switchTab('sig');$('graphsel').value=sel;$('graphselb').focus();toast(t('node_path_hint'));}
+    else if(a==='suggest'){$('graphsel').value=sel;switchTab('sig');suggestMerges();}
+    else openDossier(sel,'markdown','full');
+  });
+};
+/* command palette */
+let palItems=[],palList=[],palIdx=0;
+function palBuild(){
+  const sel=$('q').value.trim();
+  palItems=[
+    {l:t('pal_wizard'),h:t('pal_wizard_h'),r:openWizard},
+    {l:t('pal_graph'),h:sel,r:()=>{if(!sel){toast(t('nothing_selected'),'err');return;}$('graphsel').value=sel;switchTab('sig');runGraphExplorer();}},
+    {l:t('pal_suggest'),h:sel,r:()=>{switchTab('sig');if(sel&&!$('graphsel').value.trim())$('graphsel').value=sel;suggestMerges();}},
+    {l:t('pal_path'),h:'',r:()=>{switchTab('sig');$('graphselb').focus();toast(t('node_path_hint'));}},
+    {l:t('pal_md'),h:sel,r:()=>openDossier(sel,'markdown','full')},
+    {l:t('pal_pdf'),h:sel,r:()=>openDossier(sel,'pdf','full')},
+    ...TABS.map(id=>({l:t('pal_tab')+': '+t('tab_'+id),h:t('desc_'+id),r:()=>switchTab(id)})),
+    {l:t('pal_help'),h:'?',r:openHelp},
+    {l:t('pal_lang'),h:LANG==='ru'?'EN':'RU',r:()=>{LANG=LANG==='ru'?'en':'ru';localStorage.setItem('sg_lang',LANG);applyLang();}},
+  ];
+}
+function palRender(){
+  const q=$('palq').value.trim().toLowerCase();
+  palList=palItems.filter(it=>!q||(it.l+' '+it.h).toLowerCase().includes(q));
+  if(palIdx>=palList.length)palIdx=Math.max(0,palList.length-1);
+  const el=$('pallist');
+  if(!palList.length){el.innerHTML='<div class="dim">'+esc(t('pal_none'))+'</div>';return;}
+  el.innerHTML=palList.map((it,k)=>'<div class="pal-item'+(k===palIdx?' on':'')+'" data-k="'+k+'"><span>'+esc(it.l)+'</span><span class="h">'+esc(it.h||'')+'</span></div>').join('');
+  el.querySelectorAll('.pal-item').forEach(d=>d.onclick=()=>{palIdx=+d.dataset.k;palRun();});
+}
+function palRun(){const it=palList[palIdx];if(!it)return;closePal();it.r();}
+const openPal=()=>{palBuild();$('palq').value='';palIdx=0;palRender();$('palmodal').classList.add('on');setTimeout(()=>$('palq').focus(),30);};
+const closePal=()=>$('palmodal').classList.remove('on');
+$('cmdpal').onclick=openPal;$('palclose').onclick=closePal;
+$('palmodal').addEventListener('click',e=>{if(e.target===$('palmodal'))closePal();});
+$('palq').addEventListener('input',()=>{palIdx=0;palRender();});
+$('palq').addEventListener('keydown',e=>{
+  if(e.key==='ArrowDown'){e.preventDefault();palIdx=Math.min(palList.length-1,palIdx+1);palRender();}
+  else if(e.key==='ArrowUp'){e.preventDefault();palIdx=Math.max(0,palIdx-1);palRender();}
+  else if(e.key==='Enter'){e.preventDefault();palRun();}
+});
+/* investigation wizard */
+let wizSel='';
+function wizStep(n){document.querySelectorAll('#wizmodal .wiz-step').forEach(el=>el.classList.toggle('on',+el.dataset.step===n));}
+function openWizard(){wizSel=$('q').value.trim();$('wizsel').value=wizSel;wizStep(1);$('wizmodal').classList.add('on');setTimeout(()=>$('wizsel').focus(),30);}
+const closeWizard=()=>$('wizmodal').classList.remove('on');
+$('wizclose').onclick=closeWizard;
+$('wizmodal').addEventListener('click',e=>{if(e.target===$('wizmodal'))closeWizard();});
+function wizTake(){const v=$('wizsel').value.trim();if(v){wizSel=v;$('q').value=v;}return wizSel;}
+$('wizgo1').onclick=()=>{const v=wizTake();if(!v){toast(t('nothing_selected'),'err');return;}switchTab('sig');resolveSel(v);toast(t('wiz_resolved',{sel:v}));wizStep(2);};
+$('wiznext1').onclick=()=>{if(!wizTake()){toast(t('nothing_selected'),'err');return;}wizStep(2);};
+$('wiznext2').onclick=()=>wizStep(3);$('wizback2').onclick=()=>wizStep(1);
+$('wiznext3').onclick=()=>wizStep(4);$('wizback3').onclick=()=>wizStep(2);
+$('wizback4').onclick=()=>wizStep(3);
+$('wizimport').onclick=()=>{closeWizard();switchTab('ing');};
+$('wizweb').onclick=()=>{closeWizard();switchTab('web');if(wizSel)$('webq').value=wizSel;};
+$('wizmd').onclick=()=>openDossier(wizSel,'markdown',$('wizredact').value);
+$('wizhtml').onclick=()=>openDossier(wizSel,'html',$('wizredact').value);
+$('wizpdf').onclick=()=>openDossier(wizSel,'pdf',$('wizredact').value);
+
 /* ---- stats / language / init ---- */
 let lastStats=null;
 function renderStats(){if(!lastStats)return;$('stat').textContent=t('stat_line',{records:lastStats.records,sources:lastStats.sources.length,fts:lastStats.fts?t('fts_on'):t('fts_off'),uptime:lastStats.uptime});}
@@ -1227,7 +1393,8 @@ $('helpbtn').onclick=openHelp;$('helpclose').onclick=closeHelp;
 $('helpmodal').addEventListener('click',e=>{if(e.target===$('helpmodal'))closeHelp();});
 $('wel-ing').onclick=()=>switchTab('ing');$('wel-help').onclick=openHelp;
 addEventListener('keydown',e=>{
-  if(e.key==='Escape')closeHelp();
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();if($('palmodal').classList.contains('on'))closePal();else openPal();return;}
+  if(e.key==='Escape'){closeHelp();closePal();closeWizard();}
   if(e.key==='/'&&!/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)){e.preventDefault();$('q').focus();}
 });
 $('lang').onchange=()=>{LANG=$('lang').value;localStorage.setItem('sg_lang',LANG);applyLang();};

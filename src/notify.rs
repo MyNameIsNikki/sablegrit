@@ -112,7 +112,7 @@ fn send_webhook(url: &str, alert: &Value) -> Result<()> {
     let resp = client
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header(reqwest::header::USER_AGENT, "Sablegrit/0.8 alert-webhook")
+        .header(reqwest::header::USER_AGENT, "Sablegrit/0.9 alert-webhook")
         .body(body)
         .send()?;
     if !resp.status().is_success() {

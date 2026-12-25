@@ -93,6 +93,10 @@ Network features are explicit, passive and public-GET only.
   `web.db`) + web-db evidence + local identity-resolution graph analytics in
   one call.
 - **Guided dashboard (0.8.1)** - the console opens with a Quick start card, a one-line hint under the tab bar for every tab, clearer tab names, a `?` help cheat sheet and a `/` focus shortcut for the top search field; EN/RU.
+- **Safe Export redaction (0.9.0)** - `dossier <selector> --redact client|public` (Markdown, `--html` and `--pdf`), API `redact=` on `/api/dossier` and `/api/dossier.pdf`, MCP `sablegrit_dossier` `redact` parameter. `full` (default) exports everything; `client` masks emails, phones, IPs, password hashes and contact sections; `public` also hides names/usernames and whole raw dump rows. Masked documents end with a redaction notice, and the dashboard wizard applies the chosen profile to Markdown, HTML and PDF exports.
+- **Identity suggestions & shortest path (0.9.0)** - `identity suggest <selector> [--limit N] [--json]` proposes merge candidates from local record co-occurrence with scores and shared record ids, skipping pairs that already have a decision; `identity path <from> <to> [--hops N] [--json]` finds the shortest chain between two selectors in the resolved graph. API `/api/identity?action=suggest|path`, MCP `sablegrit_identity` actions `suggest` and `path`. Suggestions are hints, not proof - confirm or reject them with `identity set`.
+- **Graph Cypher export (0.9.0)** - `graph <selector> --out graph.cypher` (also `.graphml`, `.gexf`, `.dot`, `.json`), API `format=cypher` and MCP `sablegrit_graph` `format: "cypher"` emit a Neo4j-compatible `MERGE` script.
+- **Command palette, investigation wizard & node actions (0.9.0)** - `Ctrl+K` (or the header button) opens a filterable action palette: tabs, build graph for the current selector, suggest merges, find path, Markdown/PDF dossier, help and language; the New Investigation wizard walks selector, local import, open-web search and dossier export with a Safe Export profile; clicking a graph node shows Graph / Path / Merges / Dossier actions; the GRAPH tab gains an Identity & path panel with one-click Confirm/Reject on suggestions; operations report via toast notifications.
 - **Story engine (`story`)** - `story timeline <selector|case>` merges cross-resolve events, local sources, watch diffs, case items and custody chain steps into one chronological stream; `story compare <caseA> <caseB>` diffs two cases (added/removed/changed items + custody check); `story digest [--hours 24] [--md] [--deliver]` summarizes unacknowledged alerts, watch diffs and case activity, and `--deliver` pushes the Markdown digest through the env-configured alert channels. API `/api/story`, MCP `sablegrit_story`.
 - **Identity Merge 2.0 (`identity`, alias `merge`)** - record analyst confirm/reject/unsure decisions between identifiers in `identity_decisions`; `identity set <subject> <target> --decision reject|confirm|unsure [--note]`, `identity ls [--selector]`, `identity rm <subject> <target>`. Rejected edges are removed from `graph` output and dossier Markdown, confirmed edges are tagged. API `/api/identity`, MCP `sablegrit_identity`.
 - **Local LLM narrative (`narrative`)** - fully opt-in and local-only: set `SABLEGRIT_LLM_CMD` to any local CLI that reads a prompt on stdin and prints text (timeout `SABLEGRIT_LLM_TIMEOUT`, default 120s) and `narrative <selector>` feeds it the evidence dossier and returns an analyst narrative. Nothing is sent anywhere; API `/api/narrative`, MCP `sablegrit_narrative`.
@@ -164,7 +168,7 @@ lands in `target/release/sablegrit`. Docker, including the prebuilt GHCR image:
 
 ```sh
 docker build -t sablegrit .
-docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.1 mcp
+docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.9.0 mcp
 ```
 
 Connect the MCP server in one command (Claude Code):
@@ -177,7 +181,7 @@ It is also in the [official MCP registry](https://registry.modelcontextprotocol.
 as `io.github.MyNameIsNikki/sablegrit` — no local binary needed, Docker only:
 
 ```sh
-claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.8.1 mcp
+claude mcp add sablegrit -- docker run -i --rm -v "$HOME/sablegrit:/data" ghcr.io/mynameisnikki/sablegrit:0.9.0 mcp
 ```
 
 Claude Desktop, VS Code and Cursor configs: [docs/MCP.md](docs/MCP.md).

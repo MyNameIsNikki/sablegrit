@@ -12,6 +12,7 @@ mod evidence;
 mod extract;
 mod face;
 mod graphx;
+mod redact;
 mod hybrid;
 mod ingest;
 mod jobs;
@@ -163,6 +164,9 @@ enum Cmd {
         /// Refuse to render unless a legal basis is recorded for the subject.
         #[arg(long)]
         strict: bool,
+        /// Safe Export redaction profile: `full` (default), `client` or `public`.
+        #[arg(long, default_value = "full")]
+        redact: String,
     },
 
     /// Cross-resolve a selector between the local index and saved web.db:
@@ -1140,6 +1144,23 @@ enum IdentityCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Suggest identity merge candidates from local record co-occurrence.
+    Suggest {
+        selector: String,
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Shortest path between two selectors in the resolved local graph.
+    Path {
+        from: String,
+        to: String,
+        #[arg(long, default_value_t = 6)]
+        hops: usize,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1566,36 +1587,56 @@ fn real_main() -> Result<()> {
             pdf,
             theme,
             strict,
+            redact,
         } => {
+            if !redact::valid(&redact) {
+                return Err(anyhow::anyhow!(
+                    "unknown redaction profile `{redact}` (use full, client or public)"
+                ));
+            }
+            let profile = redact::normalized(&redact);
             let basis = consent::require(&store, &selector, strict)?;
             if basis.is_none() {
                 eprintln!(
-                    "[!] legal basis: НЕ ЗАФИКСИРОВАНО — sablegrit subject set {} --basis consent --note \"...\"",
+                    "[!] legal basis: не зафиксировано — sablegrit subject set {} --basis consent --note \"...\"",
                     selector
                 );
             }
             let wdb = webindex::default_path(&cli.db);
             if pdf {
                 let path = out.unwrap_or_else(|| PathBuf::from("dossier.pdf"));
-                let size = pdf::write_with(&store, &selector, &path, &theme, Some(&wdb))?;
+                let size = pdf::write_with_profile(&store, &selector, &path, &theme, Some(&wdb), &profile)?;
                 println!(
-                    "[+] PDF-досье: {} ({:.1} KB, тема {theme})",
+                    "[+] PDF-досье: {} ({:.1} KB, тема {theme}, redaction {profile})",
                     path.display(),
                     size as f64 / 1024.0
                 );
                 return Ok(());
             }
-            let body = if html {
-                report::html_with(&store, &selector, Some(&wdb))?
+            let (mut body, masked) = if html {
+                let h = report::html_with(&store, &selector, Some(&wdb))?;
+                redact::redact_html(&h, &profile)
             } else {
                 let mut md = report::dossier_with(&store, &selector, Some(&wdb))?;
                 md.push_str(&identity::decisions_md(&wdb, &selector));
-                md
+                redact::redact(&md, &profile)
             };
+            let n = redact::notice(&profile, masked);
+            if !n.is_empty() {
+                if html {
+                    body.push_str(&format!("<footer class=\"dim\"><hr>{}</footer>", n.replace('>', "").trim()));
+                } else {
+                    body.push('\n');
+                    body.push_str(&n);
+                }
+            }
+            if profile != "full" {
+                eprintln!("[=] redaction profile {profile}: masked {masked} value(s)");
+            }
             match out {
                 Some(p) => {
                     std::fs::write(&p, body)?;
-                    println!("[+] досье записано: {}", p.display());
+                    println!("[+] досье сохранено: {}", p.display());
                 }
                 None => println!("{body}"),
             }
@@ -2060,6 +2101,38 @@ fn real_main() -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&v)?);
                     } else {
                         println!("[=] удалено решений: {}", v["removed"]);
+                    }
+                }
+                IdentityCmd::Suggest { selector, limit, json } => {
+                    let res = resolve::resolve(&store, &selector, 2)?;
+                    let v = identity::suggest(&res, Some(&wdb), limit);
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else {
+                        println!("[=] кандидатов на слияние: {} (всего {})", v["count"], v["total"]);
+                        for c in v["candidates"].as_array().into_iter().flatten() {
+                            println!(
+                                "  {} <-> {} · score {} · общих записей {}",
+                                c["a"]["key"].as_str().unwrap_or(""),
+                                c["b"]["key"].as_str().unwrap_or(""),
+                                c["score"],
+                                c["shared_records"]
+                            );
+                        }
+                    }
+                }
+                IdentityCmd::Path { from, to, hops, json } => {
+                    let res = resolve::resolve(&store, &from, 3)?;
+                    let v = identity::shortest_path(&res, &from, &to, hops);
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    } else if v["found"] == true {
+                        println!("[=] путь: {} шагов", v["hops"]);
+                        for n in v["nodes"].as_array().into_iter().flatten() {
+                            println!("  {} ({})", n["label"].as_str().unwrap_or(""), n["kind"].as_str().unwrap_or(""));
+                        }
+                    } else {
+                        println!("[=] путь не найден: {}", v["error"].as_str().unwrap_or("нет связи в пределах hops"));
                     }
                 }
             }

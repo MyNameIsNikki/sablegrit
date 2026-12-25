@@ -11,7 +11,7 @@ use std::net::ToSocketAddrs;
 use std::path::Path;
 use std::time::Duration;
 
-const UA: &str = "Sablegrit/0.8 (local OSINT research; passive read-only; no-exec)";
+const UA: &str = "Sablegrit/0.9 (local OSINT research; passive read-only; no-exec)";
 
 pub trait Plugin {
     fn name(&self) -> &'static str;
